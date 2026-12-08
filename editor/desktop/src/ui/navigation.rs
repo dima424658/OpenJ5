@@ -37,9 +37,20 @@ impl Folder {
 
     fn show(&self, ui: &mut Ui, catalog: &Catalog, selected: Target, next: &mut Option<Target>) {
         for folder in &self.folders {
-            egui::CollapsingHeader::new(&folder.name)
+            let title_width =
+                (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x)
+                    .max(0.0);
+            let title = egui::WidgetText::from(&folder.name).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                title_width,
+                egui::TextStyle::Button,
+            );
+            egui::CollapsingHeader::new(title)
                 .id_salt(&folder.name)
-                .show(ui, |ui| folder.show(ui, catalog, selected, next));
+                .show(ui, |ui| folder.show(ui, catalog, selected, next))
+                .header_response
+                .on_hover_text(&folder.name);
         }
         for &index in &self.entries {
             entry_button(ui, catalog, selected, index, next);

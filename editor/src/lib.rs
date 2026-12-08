@@ -17,3 +17,5 @@
 
 pub mod firmware;
 pub mod j5;
+
+pub mod lin;

@@ -1,10 +1,10 @@
 use super::labels;
 use super::theme::{self, ACCENT, MINT, PANEL};
-use super::{Editor, View};
+use super::{Editor, FileAction, View};
 use eframe::egui::{self, Margin, RichText, Ui};
 use janvar_editor::firmware::{CalibrationKind, Image};
 
-pub fn footer(editor: &Editor, context: &egui::Context) {
+pub fn footer(editor: &mut Editor, context: &egui::Context) {
     egui::TopBottomPanel::bottom("status bar")
         .frame(theme::panel(PANEL, Margin::symmetric(14, 6)))
         .show(context, |ui| {
@@ -24,12 +24,22 @@ pub fn footer(editor: &Editor, context: &egui::Context) {
                     .show(|ui| checksums(ui, &editor.image));
 
                 ui.separator();
-                ui.label(theme::caption(format!("BIN · {}", editor.file_name())));
+                ui.add(
+                    egui::Label::new(theme::caption(format!("BIN · {}", editor.file_name())))
+                        .sense(egui::Sense::click()),
+                )
+                .context_menu(|ui| {
+                    if ui.button("Редактировать базу калибровок…").clicked()
+                    {
+                        editor.request(FileAction::EditLinks);
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if editor.catalog.entries().is_empty() {
                     ui.label(theme::caption(&editor.catalog_source));
                 } else {
-                    ui.label(theme::caption(format!("J5 · {}", editor.catalog_source)));
+                    ui.label(theme::caption(format!("Карта · {}", editor.catalog_source)));
                     ui.separator();
                     ui.label(theme::caption(format!(
                         "CTP 3.21.{}",

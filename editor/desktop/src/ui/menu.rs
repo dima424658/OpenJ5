@@ -11,17 +11,15 @@ use janvar_editor::firmware::CalibrationKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     OpenBin,
-    OpenMap,
+    EditLinks,
     Save,
     SaveAs,
     Quit,
     Undo,
     Redo,
-    Calibrations,
     Table2D,
     Graph2D,
     ToggleView,
-    Passport,
     Changes,
     Rom,
     Ecu(programming::Action),
@@ -29,17 +27,15 @@ enum Command {
 
 const FILE: &[Command] = &[
     Command::OpenBin,
-    Command::OpenMap,
     Command::Save,
     Command::SaveAs,
+    Command::EditLinks,
 ];
 const EDIT: &[Command] = &[Command::Undo, Command::Redo];
 const VIEW: &[Command] = &[
-    Command::Calibrations,
     Command::Table2D,
     Command::Graph2D,
     Command::ToggleView,
-    Command::Passport,
     Command::Changes,
     Command::Rom,
 ];
@@ -63,17 +59,15 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::OpenBin => "Открыть BIN…",
-            Self::OpenMap => "Открыть J5…",
+            Self::EditLinks => "Редактировать базу калибровок…",
             Self::Save => "Сохранить",
             Self::SaveAs => "Сохранить как…",
             Self::Quit => "Выйти",
             Self::Undo => "Отменить правку",
             Self::Redo => "Повторить правку",
-            Self::Calibrations => "Калибровки",
             Self::Table2D => "Таблица",
             Self::Graph2D => "График 2D",
             Self::ToggleView => "Переключить вид",
-            Self::Passport => "Паспорт",
             Self::Changes => "Изменения",
             Self::Rom => "Защита калибровок",
             Self::Ecu(action) => action.label(),
@@ -95,11 +89,16 @@ impl Command {
     }
 
     fn enabled(self, editor: &Editor) -> bool {
-        if editor.confirm.is_some() || editor.error.is_some() || editor.programming.active() {
+        if editor.confirm.is_some()
+            || editor.error.is_some()
+            || editor.programming.active()
+            || editor.links_dialog.is_some()
+        {
             return false;
         }
         match self {
-            Self::Save | Self::SaveAs => editor.image.can_edit_map(),
+            Self::Save => editor.image.can_edit_map() && editor.current_path().is_some(),
+            Self::SaveAs => editor.image.can_edit_map(),
             Self::Undo => editor.image.can_undo(),
             Self::Redo => editor.image.can_redo(),
             Self::ToggleView => alternate_view(editor).is_some(),
@@ -116,20 +115,19 @@ impl Command {
         }
         match self {
             Self::OpenBin => editor.request(FileAction::OpenBin),
-            Self::OpenMap => editor.request(FileAction::OpenMap),
+            Self::EditLinks => editor.request(FileAction::EditLinks),
             Self::Save => editor.request(FileAction::Save),
             Self::SaveAs => editor.request(FileAction::SaveAs),
             Self::Quit => editor.request(FileAction::Close),
             Self::Undo => editor.undo(),
             Self::Redo => editor.redo(),
-            Self::Calibrations | Self::Table2D => editor.view = View::Data,
+            Self::Table2D => editor.view = View::Data,
             Self::Graph2D => editor.view = View::Graph,
             Self::ToggleView => {
                 if let Some(view) = alternate_view(editor) {
                     editor.view = view;
                 }
             }
-            Self::Passport => editor.view = View::Passport,
             Self::Changes => editor.view = View::Changes,
             Self::Rom => editor.view = View::Rom,
             Self::Ecu(action) => editor.programming.open(action),
@@ -231,11 +229,12 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
                 for &(label, commands) in GROUPS {
                     ui.menu_button(label, |ui| {
                         for &command in commands {
+                            if command == Command::EditLinks {
+                                ui.separator();
+                                item(ui, editor, Command::Quit);
+                                ui.separator();
+                            }
                             item(ui, editor, command);
-                        }
-                        if label == "Файл" {
-                            ui.separator();
-                            item(ui, editor, Command::Quit);
                         }
                     });
                 }
@@ -283,7 +282,7 @@ mod tests {
     #[test]
     fn ecu_menu_opens_the_workflow_before_starting_an_operation() {
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, None);
+        let mut editor = Editor::new(&context, None, None);
         assert_eq!(ECU.len(), 7);
         let command = Command::Ecu(programming::Action::PrepareFlash);
         assert!(command.enabled(&editor));
@@ -297,7 +296,7 @@ mod tests {
     #[test]
     fn d_switches_table_views_and_ignores_repeat_and_text_focus() {
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, None);
+        let mut editor = Editor::new(&context, None, None);
         send_key(&mut editor, &context, Key::D, Modifiers::NONE, true);
         assert!(editor.view == View::Surface);
         assert_eq!(editor.cursor.index, 17);
@@ -328,7 +327,7 @@ mod tests {
     #[test]
     fn undo_redo_and_save_as_shortcuts_dispatch_their_commands() {
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, None);
+        let mut editor = Editor::new(&context, None, None);
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         context.memory_mut(|memory| memory.request_focus(egui::Id::new("table cell")));
 
@@ -355,9 +354,29 @@ mod tests {
     }
 
     #[test]
+    fn save_shortcut_writes_to_the_open_bin() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("current.bin");
+        std::fs::write(&path, crate::demo::SAMPLE).unwrap();
+        let context = egui::Context::default();
+        let mut editor = Editor::new(&context, None, None);
+        assert!(!Command::Save.enabled(&editor));
+        assert!(Command::SaveAs.enabled(&editor));
+
+        editor.open_bin(path.clone()).unwrap();
+        editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
+        send_key(&mut editor, &context, Key::S, Modifiers::COMMAND, true);
+        assert!(matches!(editor.pending, Some(FileAction::Save)));
+        let _ = context.run(egui::RawInput::default(), |ctx| editor.handle_actions(ctx));
+        assert!(editor.error.is_none());
+        assert!(!editor.dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), editor.image.to_bin());
+    }
+
+    #[test]
     fn view_menu_switches_curve_views_without_moving_the_selected_node() {
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, None);
+        let mut editor = Editor::new(&context, None, None);
         assert!(!Command::Graph2D.enabled(&editor));
 
         editor.select_parameter(Parameter::Idle, 24);
@@ -376,7 +395,7 @@ mod tests {
         let path = directory.path().join("current.bin");
         std::fs::write(&path, crate::demo::SAMPLE).unwrap();
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, Some(path.clone()));
+        let mut editor = Editor::new(&context, Some(path.clone()), None);
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
 
         send_key(&mut editor, &context, Key::S, Modifiers::COMMAND, true);
@@ -393,7 +412,7 @@ mod tests {
     #[test]
     fn quitting_from_menu_uses_the_unsaved_changes_confirmation() {
         let context = egui::Context::default();
-        let mut editor = Editor::new(&context, None);
+        let mut editor = Editor::new(&context, None, None);
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         Command::Quit.run(&mut editor);
         let _ = context.run(egui::RawInput::default(), |ctx| editor.draw(ctx));

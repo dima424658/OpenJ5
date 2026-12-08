@@ -16,10 +16,10 @@ impl NativeMenu {
         let bar = Menu::new();
         let quit = new_item(Command::Quit);
         let app = Submenu::with_items(
-            "Январь 5.1",
+            "OpenJ5",
             true,
             &[
-                &PredefinedMenuItem::hide(Some("Скрыть Январь 5.1")),
+                &PredefinedMenuItem::hide(Some("Скрыть OpenJ5")),
                 &PredefinedMenuItem::hide_others(Some("Скрыть остальные")),
                 &PredefinedMenuItem::show_all(Some("Показать все")),
                 &PredefinedMenuItem::separator(),
@@ -31,6 +31,9 @@ impl NativeMenu {
         for &(label, commands) in GROUPS {
             let submenu = Submenu::new(label, true);
             for &command in commands {
+                if command == Command::EditLinks {
+                    submenu.append(&PredefinedMenuItem::separator())?;
+                }
                 let item = new_item(command);
                 submenu.append(&item)?;
                 items.push((command, item));

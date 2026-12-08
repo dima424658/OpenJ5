@@ -1,6 +1,6 @@
 use super::Selection;
 use super::cells::{CellRange, Cursor};
-use super::curve_plot::drag_point;
+use super::curve_plot::{drag_point, draw_y_axis};
 use super::labels;
 use super::theme::{self, BG, LINE, MINT, MUTED, SELECTED_CELL};
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -54,9 +54,20 @@ fn show_plot(
     let (response, painter) = ui.allocate_painter(size, Sense::click());
     painter.rect_filled(response.rect, 7, BG);
     let plot = eframe::egui::Rect::from_min_max(
-        response.rect.min + vec2(58.0, 32.0),
+        response.rect.min + vec2(0.0, 32.0),
         response.rect.max - vec2(24.0, 39.0),
     );
+    let bounds = (min - padding, max + padding);
+    let plot = draw_y_axis(
+        &painter,
+        plot,
+        bounds,
+        (0..=5).map(|i| egui::lerp(bounds.0..=bounds.1, f64::from(i) / 5.0)),
+        parameter.spec().unit,
+    );
+    if !plot.is_positive() {
+        return Ok(None);
+    }
     let to_screen = |index: usize, value: f64| {
         pos2(
             egui::lerp(plot.x_range(), index as f32 / (count - 1) as f32),
@@ -67,21 +78,6 @@ fn show_plot(
         )
     };
     let small = FontId::monospace(11.0);
-    for i in 0..=5 {
-        let value = egui::lerp((min - padding)..=(max + padding), f64::from(i) / 5.0);
-        let left = to_screen(0, value);
-        painter.line_segment(
-            [left, pos2(plot.right(), left.y)],
-            Stroke::new(1.0_f32, LINE),
-        );
-        painter.text(
-            left - vec2(7.0, 0.0),
-            Align2::RIGHT_CENTER,
-            labels::format_table_value(value),
-            small.clone(),
-            MUTED,
-        );
-    }
     for i in [0, 8, 16, 24, 32, 38] {
         let x = to_screen(i, min).x;
         painter.line_segment(
@@ -96,13 +92,6 @@ fn show_plot(
             MUTED,
         );
     }
-    painter.text(
-        response.rect.min + vec2(13.0, 12.0),
-        Align2::LEFT_TOP,
-        "об/мин",
-        small.clone(),
-        MUTED,
-    );
     painter.text(
         response.rect.right_bottom() - vec2(11.0, 12.0),
         Align2::RIGHT_BOTTOM,
@@ -119,7 +108,6 @@ fn show_plot(
     let mut displayed = values[selected];
     let mut moved = false;
     if parameter.writable()
-        && plot.is_positive()
         && let Some(drag) = drag_point(
             ui,
             response.id.with(("curve point", selected)),

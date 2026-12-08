@@ -7,6 +7,7 @@ mod files;
 mod flags;
 mod inspector;
 mod labels;
+mod links;
 mod mapped;
 mod menu;
 mod navigation;
@@ -54,7 +55,7 @@ impl View {
 
 enum FileAction {
     OpenBin,
-    OpenMap,
+    EditLinks,
     Load(PathBuf),
     Save,
     SaveAs,
@@ -67,6 +68,8 @@ pub struct Editor {
     image: Image,
     catalog: Catalog,
     reference_0738: Option<Catalog>,
+    links_path: Option<PathBuf>,
+    links_dialog: Option<links::Dialog>,
     catalog_source: String,
     navigation: Navigation,
     mapped: mapped::MappedEditor,
@@ -89,7 +92,11 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(context: &egui::Context, path: Option<PathBuf>) -> Self {
+    pub fn new(
+        context: &egui::Context,
+        path: Option<PathBuf>,
+        storage: Option<&dyn eframe::Storage>,
+    ) -> Self {
         theme::install(context);
         let image = Image::new(demo::SAMPLE.to_vec()).expect("bundled firmware");
         let (catalog, name) = demo::reference(image.profile()).expect("bundled sample catalog");
@@ -103,6 +110,10 @@ impl Editor {
             navigation: Navigation::new(&catalog),
             catalog,
             reference_0738: None,
+            links_path: storage
+                .and_then(|storage| eframe::get_value::<Option<PathBuf>>(storage, "ctp_lin"))
+                .flatten(),
+            links_dialog: None,
             mapped: mapped::MappedEditor::default(),
             catalog_source: name.into(),
             surface: Surface::default(),
@@ -319,7 +330,11 @@ impl Editor {
                 self.request(FileAction::Close);
             }
         }
-        if self.confirm.is_some() || self.error.is_some() || self.programming.active() {
+        if self.confirm.is_some()
+            || self.error.is_some()
+            || self.programming.active()
+            || self.links_dialog.is_some()
+        {
             return;
         }
 
@@ -607,6 +622,7 @@ impl Editor {
             .width_range(180.0..=330.0)
             .frame(theme::panel(PANEL, Margin::same(13)))
             .show(context, |ui| {
+                ui.set_min_width(ui.available_width());
                 let selected = if self.view == View::Passport {
                     Target::Passport
                 } else {
@@ -670,6 +686,7 @@ impl Editor {
             .frame(theme::panel(BG, Margin::same(15)))
             .show(context, |ui| self.workbench(ui));
         self.handle_actions(context);
+        links::show(self, context);
         programming::show(self, context);
         self.text_edit_was_focused = text_edit_focused(context);
         #[cfg(target_os = "macos")]
@@ -680,6 +697,10 @@ impl Editor {
 }
 
 impl eframe::App for Editor {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "ctp_lin", &self.links_path);
+    }
+
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(context);
     }
@@ -786,9 +807,41 @@ mod tests {
     }
 
     #[test]
+    fn workbench_follows_the_calibration_panel_divider() {
+        use egui::containers::panel::PanelState;
+
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(&ctx, None, None);
+        frame(&mut editor, &ctx, Vec::new());
+
+        let panel = |id| PanelState::load(&ctx, egui::Id::new(id)).unwrap().rect;
+        let initial_left = panel("calibrations");
+        let initial_right = panel("inspector");
+        let divider = egui::pos2(initial_left.right(), initial_left.center().y);
+        let target = egui::pos2(185.0, divider.y);
+        frame(
+            &mut editor,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(divider),
+                pointer_button(divider, true),
+            ],
+        );
+        let output = frame(&mut editor, &ctx, vec![egui::Event::PointerMoved(target)]);
+        assert_eq!(panel("calibrations").right(), target.x);
+        assert_eq!(panel("inspector"), initial_right);
+
+        let title = labels::entry_title(&editor.catalog.entries()[editor.selected]);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == title && shape.clip_rect.left() == target.x)
+        }));
+    }
+
+    #[test]
     fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         let parameter = Parameter::Ignition;
         let indices = [0, 1, 2, 3, 16, 17, 18, 19];
         editor
@@ -868,7 +921,7 @@ mod tests {
     #[test]
     fn pasting_a_block_into_a_mapped_table_is_atomic() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         let entry = editor
             .catalog
             .entries()
@@ -906,7 +959,7 @@ mod tests {
     #[test]
     fn footer_shows_file_details_and_opens_checksums_on_click() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         let text_position = |output: &egui::FullOutput, label: &str| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == label => {
@@ -920,7 +973,7 @@ mod tests {
         let status = text_position(&output, "Суммы сходятся").unwrap();
         for label in [
             "BIN · J5v05l19.bin",
-            "J5 · J5V05L19_738.j5",
+            "Карта · J5V05L19_738.j5",
             "CTP 3.21.0738",
         ] {
             let position = text_position(&output, label).unwrap();
@@ -948,7 +1001,7 @@ mod tests {
     #[test]
     fn typing_on_a_selected_table_cell_can_be_cancelled_or_applied() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         frame(&mut editor, &ctx, Vec::new());
 
         frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
@@ -967,7 +1020,7 @@ mod tests {
     #[test]
     fn mapped_curve_supports_keyboard_entry_and_one_undo_per_drag() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         let index = editor
             .catalog
             .entries()
@@ -1055,7 +1108,7 @@ mod tests {
     #[test]
     fn editing_a_surface_node_through_inspector_updates_the_grid() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         frame(&mut editor, &ctx, Vec::new());
 
         editor.view = View::Surface;
@@ -1088,7 +1141,7 @@ mod tests {
     #[test]
     fn passport_and_checkbox_groups_render_and_appear_in_changes() {
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None);
+        let mut editor = Editor::new(&ctx, None, None);
         editor.view = View::Passport;
         frame(&mut editor, &ctx, Vec::new());
         editor

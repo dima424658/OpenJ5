@@ -1,13 +1,14 @@
 use super::theme::{self, DANGER};
-use super::{Editor, FileAction};
+use super::{Editor, FileAction, links};
 use crate::demo;
 use eframe::egui;
 use janvar_editor::firmware::{self, SaveMode};
-use janvar_editor::j5::Catalog;
-use std::path::{Path, PathBuf};
+use janvar_editor::j5::{Build, Catalog};
+use janvar_editor::lin::{LinkFile, j5_signature};
+use std::path::{Component, Path, PathBuf};
 
 impl Editor {
-    fn current_path(&self) -> Option<&Path> {
+    pub(super) fn current_path(&self) -> Option<&Path> {
         self.destination.as_deref().or(self.source.as_deref())
     }
 
@@ -29,65 +30,144 @@ impl Editor {
         self.source = Some(path.clone());
         self.destination = None;
         self.reference_0738 = None;
-        let adjacent = path
-            .parent()
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .and_then(|files| {
-                files
-                    .filter_map(Result::ok)
-                    .map(|file| file.path())
-                    .filter(|map| is_map(map) && matches_software(map, self.image.software_id()))
-                    .filter(|map| {
-                        std::fs::read(map).is_ok_and(|data| data.starts_with(b"CTM\x03\x01\x00"))
-                    })
-                    .min_by_key(|map| {
-                        let exact =
-                            map.file_stem()
-                                .and_then(|stem| stem.to_str())
-                                .is_some_and(|stem| {
-                                    stem.eq_ignore_ascii_case(self.image.software_id())
-                                });
-                        (!exact, map.clone())
-                    })
-            });
-        if let Some((catalog, name)) = demo::reference(self.image.profile()) {
-            self.set_catalog(catalog, name.into());
-        } else {
-            self.set_catalog(Catalog::empty(), "Карта не загружена".into());
-            if let Some(map) = adjacent {
-                self.open_map(&map)?;
+        let links = self.links_path.clone();
+        let adjacent_lin = resolve_case_insensitive(parent_dir(&path), Path::new("Ctp.lin"));
+        let mut link_error = None;
+        let mut database = None;
+        for link_path in links.iter().chain(adjacent_lin.iter()) {
+            match read_links(link_path) {
+                Ok(links) => {
+                    database.get_or_insert_with(|| link_path.clone());
+                    match self.apply_links(link_path, &links) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(error) => {
+                            link_error.get_or_insert(error);
+                        }
+                    }
+                }
+                Err(error) => {
+                    link_error.get_or_insert(error);
+                }
             }
         }
+
+        let automatic = if let Some((catalog, name)) = demo::reference(self.image.profile()) {
+            self.set_catalog(catalog, name.into());
+            true
+        } else {
+            self.set_catalog(Catalog::empty(), "Карта не загружена".into());
+            if let Some(map) = adjacent_reference(parent_dir(&path), self.image.software_id()) {
+                match self.open_map(&map) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        link_error.get_or_insert(error);
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+        };
         self.notice = Some(format!("Открыт {}", self.file_name()));
+        if (database.is_some() || !automatic || link_error.is_some())
+            && let Some(signature) = j5_signature(self.image.bytes())
+        {
+            let path = database
+                .or(links)
+                .or(adjacent_lin)
+                .unwrap_or_else(|| parent_dir(&path).join("Ctp.lin"));
+            self.links_dialog = Some(links::Dialog::pick(path, signature, link_error));
+        }
         Ok(())
     }
 
+    fn open_links(&mut self, path: PathBuf) -> Result<(), String> {
+        let links = read_links(&path)?;
+        self.links_path = Some(path.clone());
+        if !self.apply_links(&path, &links)? {
+            self.notice = Some(format!(
+                "{} · сигнатура текущего BIN отсутствует",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_links(&mut self, link_path: &Path, links: &LinkFile) -> Result<bool, String> {
+        let Some(name) = links.map_for(self.image.bytes()) else {
+            return Ok(false);
+        };
+        let path = resolve_map(link_path, name)?;
+        self.load_map(&path, true)?;
+        Ok(true)
+    }
+
     fn open_map(&mut self, path: &Path) -> Result<(), String> {
-        let bytes =
-            std::fs::read(path).map_err(|error| format!("Не удалось прочитать карту. {error}"))?;
-        let mut catalog = Catalog::parse(&bytes).map_err(|error| error.to_string())?;
-        if let Some((reference, _)) = demo::reference(self.image.profile()) {
-            catalog = catalog
-                .with_reference(&reference)
-                .map_err(|error| error.to_string())?;
-        } else {
-            if !matches_software(path, self.image.software_id()) {
-                return Err(format!(
-                    "Имя карты должно соответствовать идентификатору ПО {}.",
-                    self.image.software_id()
-                ));
+        self.load_map(path, false)
+    }
+
+    pub(super) fn load_map(&mut self, path: &Path, linked: bool) -> Result<(), String> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("Не удалось прочитать карту {}. {error}", path.display()))?;
+        let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
+        let mut catalog = parse()?;
+        let bundled = demo::reference(self.image.profile()).map(|(catalog, _)| catalog);
+        if bundled.is_none() && !linked && !matches_software(path, self.image.software_id()) {
+            return Err(format!(
+                "Имя карты должно соответствовать идентификатору ПО {}.",
+                self.image.software_id()
+            ));
+        }
+
+        let mut incomplete = false;
+        match catalog.build() {
+            Build::Ctp0738 => {
+                if let Some(reference) = &bundled
+                    && !linked
+                {
+                    catalog = catalog
+                        .with_reference(reference)
+                        .map_err(|error| error.to_string())?;
+                }
+                if bundled.is_none() || linked {
+                    self.reference_0738 = Some(parse()?);
+                }
             }
-            if catalog.build() == janvar_editor::j5::Build::Ctp0923 {
-                let reference = self
-                    .reference_0738
-                    .as_ref()
-                    .ok_or_else(|| "Сначала откройте карту 0738 для этого BIN.".to_string())?;
-                catalog = catalog
-                    .with_reference(reference)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                self.reference_0738 =
-                    Some(Catalog::parse(&bytes).map_err(|error| error.to_string())?);
+            Build::Ctp0923 => {
+                let adjacent = if linked && self.reference_0738.is_none() && bundled.is_none() {
+                    let software = self.image.software_id();
+                    self.source
+                        .as_deref()
+                        .and_then(|bin| adjacent_reference(parent_dir(bin), software))
+                        .or_else(|| adjacent_reference(parent_dir(path), software))
+                        .and_then(|map| std::fs::read(map).ok())
+                        .and_then(|bytes| Catalog::parse(&bytes).ok())
+                } else {
+                    None
+                };
+                let reference = if linked {
+                    self.reference_0738
+                        .as_ref()
+                        .or(bundled.as_ref())
+                        .or(adjacent.as_ref())
+                } else {
+                    bundled.as_ref().or(self.reference_0738.as_ref())
+                };
+                if let Some(reference) = reference {
+                    catalog = match catalog.with_reference(reference) {
+                        Ok(catalog) => catalog,
+                        Err(_) if linked => {
+                            incomplete = true;
+                            parse()?
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    };
+                } else if linked {
+                    incomplete = true;
+                } else {
+                    return Err("Сначала откройте карту 0738 для этого BIN.".into());
+                }
             }
         }
         let name = path
@@ -95,15 +175,23 @@ impl Editor {
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
             .into_owned();
-        self.notice = Some(format!("Загружена карта {name}"));
+        self.notice = Some(if incomplete {
+            format!("Загружена карта {name} · часть калибровок требует карты 0738")
+        } else {
+            format!("Загружена карта {name}")
+        });
         self.set_catalog(catalog, name);
         Ok(())
     }
 
-    fn save(&mut self, as_copy: bool) -> Result<(), String> {
-        if !as_copy && let Some(path) = self.current_path() {
-            return self.write_bin(path.to_owned(), SaveMode::Replace);
-        }
+    fn save_current(&mut self) -> Result<(), String> {
+        let path = self
+            .current_path()
+            .ok_or("Для встроенного примера используйте «Сохранить как…».")?;
+        self.write_bin(path.to_owned(), SaveMode::Replace)
+    }
+
+    fn save_as(&mut self) -> Result<(), String> {
         let name = self.file_name();
         let base = Path::new(&name)
             .file_stem()
@@ -166,21 +254,29 @@ impl Editor {
                     .add_filter("BIN", &["bin", "bak"])
                     .pick_file()
                 {
-                    self.open_bin(path)?;
+                    self.request(FileAction::Load(path));
+                    context.request_repaint();
                 }
             }
-            FileAction::OpenMap => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Калибровки J5", &["j5"])
-                    .pick_file()
-                {
-                    self.open_map(&path)?;
-                }
+            FileAction::EditLinks => {
+                let directory = self
+                    .source
+                    .as_deref()
+                    .map(parent_dir)
+                    .unwrap_or_else(|| Path::new("."));
+                let path = self
+                    .links_path
+                    .clone()
+                    .or_else(|| resolve_case_insensitive(directory, Path::new("Ctp.lin")))
+                    .unwrap_or_else(|| directory.join("Ctp.lin"));
+                self.links_dialog =
+                    Some(links::Dialog::edit(path, j5_signature(self.image.bytes()))?);
             }
-            FileAction::Load(path) if is_map(&path) => self.open_map(&path)?,
+            FileAction::Load(path) if is_lin(&path) => self.open_links(path)?,
+            FileAction::Load(path) if links::is_map(&path) => self.open_map(&path)?,
             FileAction::Load(path) => self.open_bin(path)?,
-            FileAction::Save => self.save(false)?,
-            FileAction::SaveAs => self.save(true)?,
+            FileAction::Save => self.save_current()?,
+            FileAction::SaveAs => self.save_as()?,
             FileAction::Close => {
                 self.allow_close = true;
                 context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -192,8 +288,8 @@ impl Editor {
     pub(super) fn handle_actions(&mut self, context: &egui::Context) {
         if let Some(action) = self.pending.take() {
             let replaces = match &action {
-                FileAction::OpenBin | FileAction::Close => true,
-                FileAction::Load(path) => !is_map(path),
+                FileAction::Close => true,
+                FileAction::Load(path) => !links::is_map(path) && !is_lin(path),
                 _ => false,
             };
             if replaces && self.dirty() {
@@ -251,15 +347,134 @@ fn with_extension(mut path: PathBuf) -> PathBuf {
     path
 }
 
-fn is_map(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("j5"))
-}
-
 fn matches_software(path: &Path, software: &str) -> bool {
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
     let prefix = stem.split(['_', ' ']).next().unwrap_or_default();
     prefix.eq_ignore_ascii_case(software)
+}
+
+fn is_lin(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lin"))
+}
+
+fn read_links(path: &Path) -> Result<LinkFile, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("Не удалось прочитать LIN {}. {error}", path.display()))?;
+    LinkFile::parse(&bytes).map_err(|error| format!("{} · {error}", path.display()))
+}
+
+pub(super) fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn adjacent_reference(directory: &Path, software: &str) -> Option<PathBuf> {
+    std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| links::is_map(path) && matches_software(path, software))
+        .filter(|path| std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"CTM\x03\x01\x00")))
+        .min_by_key(|path| {
+            let exact = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(software));
+            (!exact, path.clone())
+        })
+}
+
+pub(super) fn resolve_map(link_path: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = name.replace('\\', "/");
+    resolve_case_insensitive(parent_dir(link_path), Path::new(&path))
+        .ok_or_else(|| format!("Карта {name} из {} не найдена.", link_path.display()))
+}
+
+fn resolve_case_insensitive(directory: &Path, name: &Path) -> Option<PathBuf> {
+    let mut path = if name.is_absolute() {
+        PathBuf::new()
+    } else {
+        directory.to_owned()
+    };
+    for part in name.components() {
+        let exact = path.join(part.as_os_str());
+        if let Component::Normal(name) = part
+            && !exact.exists()
+        {
+            let name = name.to_str()?.to_lowercase();
+            let matches: Vec<_> = std::fs::read_dir(&path)
+                .ok()?
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|entry| entry.to_lowercase() == name)
+                })
+                .collect();
+            let [entry] = matches.as_slice() else {
+                return None;
+            };
+            path = entry.path();
+        } else {
+            path = exact;
+        }
+    }
+    path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use janvar_editor::firmware::Parameter;
+
+    const MAP_0923: &[u8] = include_bytes!("../../../../bins/J5v05l19_0923.j5");
+
+    #[test]
+    fn opening_bin_resolves_the_adjacent_lin_by_signature() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("renamed.bin");
+        std::fs::write(&bin, crate::demo::SAMPLE).unwrap();
+        let maps = directory.path().join("Карты");
+        std::fs::create_dir(&maps).unwrap();
+        std::fs::write(maps.join("custom.j5"), MAP_0923).unwrap();
+        std::fs::write(
+            directory.path().join("CTP.LIN"),
+            "[A8BFB945]\nMapFile=Карты\\CUSTOM.J5\n",
+        )
+        .unwrap();
+
+        let ctx = egui::Context::default();
+        let editor = Editor::new(&ctx, Some(bin), None);
+        assert!(editor.error.is_none());
+        assert!(editor.catalog_source.eq_ignore_ascii_case("custom.j5"));
+        assert_eq!(editor.catalog.build(), Build::Ctp0923);
+        assert!(editor.catalog.find(Parameter::Ignition).is_some());
+    }
+
+    #[test]
+    fn selected_lin_is_reused_and_preserves_pending_bin_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("tuned.bin");
+        let links = directory.path().join("links.lin");
+        std::fs::write(&bin, crate::demo::SAMPLE).unwrap();
+        std::fs::write(directory.path().join("custom.j5"), MAP_0923).unwrap();
+        std::fs::write(&links, "[A8BFB945]\nMapFile=custom.j5\n").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(&ctx, None, None);
+        editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
+        editor.request(FileAction::Load(links));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| editor.handle_actions(ctx));
+        assert!(editor.confirm.is_none());
+        assert!(editor.dirty());
+        assert_eq!(editor.catalog_source, "custom.j5");
+
+        editor.open_bin(bin).unwrap();
+        assert_eq!(editor.catalog_source, "custom.j5");
+    }
 }

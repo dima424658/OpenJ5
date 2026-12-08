@@ -16,12 +16,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Январь 5.1 · Редактор прошивок",
+        "OpenJ5",
         options,
         Box::new(move |context| {
             #[cfg(target_os = "macos")]
             macos::install_text_input_guard(context);
-            let editor = ui::Editor::new(&context.egui_ctx, path);
+            let editor = ui::Editor::new(&context.egui_ctx, path, context.storage);
             #[cfg(target_os = "macos")]
             let editor = {
                 let mut editor = editor;
