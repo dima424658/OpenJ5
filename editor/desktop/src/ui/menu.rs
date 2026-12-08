@@ -12,6 +12,7 @@ use janvar_editor::firmware::CalibrationKind;
 enum Command {
     OpenBin,
     EditLinks,
+    EditDirectories,
     Save,
     SaveAs,
     Quit,
@@ -29,6 +30,7 @@ const FILE: &[Command] = &[
     Command::OpenBin,
     Command::Save,
     Command::SaveAs,
+    Command::EditDirectories,
     Command::EditLinks,
 ];
 const EDIT: &[Command] = &[Command::Undo, Command::Redo];
@@ -60,6 +62,7 @@ impl Command {
         match self {
             Self::OpenBin => "Открыть BIN…",
             Self::EditLinks => "Редактировать базу калибровок…",
+            Self::EditDirectories => "Каталоги…",
             Self::Save => "Сохранить",
             Self::SaveAs => "Сохранить как…",
             Self::Quit => "Выйти",
@@ -93,6 +96,7 @@ impl Command {
             || editor.error.is_some()
             || editor.programming.active()
             || editor.links_dialog.is_some()
+            || editor.directories_dialog
         {
             return false;
         }
@@ -116,6 +120,7 @@ impl Command {
         match self {
             Self::OpenBin => editor.request(FileAction::OpenBin),
             Self::EditLinks => editor.request(FileAction::EditLinks),
+            Self::EditDirectories => editor.request(FileAction::EditDirectories),
             Self::Save => editor.request(FileAction::Save),
             Self::SaveAs => editor.request(FileAction::SaveAs),
             Self::Quit => editor.request(FileAction::Close),

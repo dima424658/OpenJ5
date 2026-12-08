@@ -2,7 +2,7 @@ use super::{Editor, theme};
 use eframe::egui;
 use janvar_editor::lin::{LinkFile, j5_signature, parse_signature, signature_for_map};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const MAP_EXTENSIONS: &[&str] = &[
     "j5", "j7", "j4", "vs5", "b54", "b7", "b79", "m54", "m7", "m76", "gm1",
@@ -18,10 +18,29 @@ pub(super) fn is_map(path: &Path) -> bool {
         })
 }
 
-pub(super) fn pick_map() -> Option<PathBuf> {
+fn pick_map(directory: PathBuf) -> Option<PathBuf> {
     rfd::FileDialog::new()
+        .set_directory(directory)
         .add_filter("Карты CTP", MAP_EXTENSIONS)
         .pick_file()
+}
+
+fn map_name(directory: &Path, path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let relative = |root: &Path, path: &Path| {
+        let suffix = path.strip_prefix(root).ok()?;
+        (!suffix.as_os_str().is_empty()
+            && suffix
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))))
+        .then(|| suffix.to_owned())
+    };
+    let name = std::path::absolute(directory)
+        .ok()
+        .and_then(|root| relative(&root, &path))
+        .or_else(|| relative(&directory.canonicalize().ok()?, &path.canonicalize().ok()?))
+        .unwrap_or(path);
+    name.to_string_lossy().into_owned()
 }
 
 struct Database {
@@ -85,13 +104,6 @@ impl Database {
         let mut links = self.links.clone();
         links.remove(signature);
         self.save(links)
-    }
-
-    fn map_name(&self, path: &Path) -> String {
-        path.strip_prefix(super::files::parent_dir(&self.path))
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
     }
 }
 
@@ -158,6 +170,7 @@ impl Dialog {
             ui.label(self.database.path.display().to_string());
             if ui.button("Выбрать LIN…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
+                    .set_directory(super::files::parent_dir(&self.database.path))
                     .add_filter("CTP LIN", &["lin"])
                     .pick_file()
             {
@@ -221,20 +234,18 @@ impl Dialog {
         else {
             unreachable!()
         };
-        let path = super::files::resolve_map(&self.database.path, &self.map)?;
+        let path = super::files::resolve_map(&editor.directories.maps, &self.map)?;
         editor.load_map(&path, true)?;
         if remember {
-            self.database.set(signature, &self.map)?;
+            let name = map_name(&editor.directories.maps, &path);
+            self.database.set(signature, &name)?;
             editor.links_path = Some(self.database.path.clone());
         }
         Ok(())
     }
 
-    fn signature_from_bin(&mut self) -> Result<(), String> {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("BIN", &["bin", "bak"])
-            .pick_file()
-        else {
+    fn signature_from_bin(&mut self, directory: PathBuf) -> Result<(), String> {
+        let Some(path) = super::files::pick_bin(directory) else {
             return Ok(());
         };
         let bytes =
@@ -251,12 +262,16 @@ impl Dialog {
         Ok(())
     }
 
-    fn edit_binding(&mut self, remove: bool) -> Result<(), String> {
+    fn edit_binding(&mut self, remove: bool, directory: &Path) -> Result<(), String> {
         let signature = parse_signature(self.signature.trim())
             .ok_or("Введите восемь шестнадцатеричных цифр.")?;
         if remove {
             self.database.remove(signature)
         } else {
+            let path = Path::new(self.map.trim());
+            if path.is_absolute() {
+                self.map = map_name(directory, path);
+            }
             self.database.set(signature, &self.map)
         }
     }
@@ -270,7 +285,7 @@ pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
     let response = egui::Modal::new(egui::Id::new("ctp-links")).show(ctx, |ui| {
         ui.set_width(550.0);
         ui.heading(if edit {
-            "База CTP.LIN"
+            "База калибровок"
         } else {
             "Выбор карты для BIN"
         });
@@ -284,9 +299,10 @@ pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
             ui.label("MapFile");
             ui.text_edit_singleline(&mut dialog.map);
             if ui.button("Выбрать карту…").clicked()
-                && let Some(path) = pick_map()
+                && let Some(path) = pick_map(editor.directories.map_picker_dir())
             {
-                dialog.map = dialog.database.map_name(&path);
+                dialog.map = map_name(&editor.directories.maps, &path);
+                editor.directories.opened_map(&path);
                 dialog.error = None;
             }
         });
@@ -295,7 +311,9 @@ pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
                 ui.label("Сигнатура");
                 ui.text_edit_singleline(&mut dialog.signature);
                 if ui.button("Определить по BIN…").clicked() {
-                    dialog.error = dialog.signature_from_bin().err();
+                    dialog.error = dialog
+                        .signature_from_bin(editor.directories.firmware_picker_dir())
+                        .err();
                 }
             });
         } else if let Mode::Pick { remember, .. } = &mut dialog.mode {
@@ -315,10 +333,10 @@ pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
                 let save = ui.button("Сохранить привязку").clicked();
                 let remove = ui.button("Удалить привязку").clicked();
                 if save || remove {
-                    dialog.error = dialog.edit_binding(remove).err();
+                    dialog.error = dialog.edit_binding(remove, &editor.directories.maps).err();
                     if dialog.error.is_none() {
                         editor.links_path = Some(dialog.database.path.clone());
-                        editor.notice = Some("База CTP.LIN обновлена".into());
+                        editor.notice = Some("База калибровок обновлена".into());
                     }
                 }
             } else if ui
@@ -364,29 +382,39 @@ mod tests {
         }
 
         let directory = tempfile::tempdir().unwrap();
-        let bin = directory.path().join("renamed.bin");
-        let maps = directory.path().join("maps");
-        std::fs::create_dir(&maps).unwrap();
-        let lin = maps.join("Ctp.lin");
+        let opened = directory.path().join("opened");
+        std::fs::create_dir(&opened).unwrap();
+        let bin = opened.join("renamed.bin");
+        let maps = directory.path().join("cte");
+        let nested = maps.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let lin = directory.path().join("Ctp.lin");
+        let external_map = directory.path().join("external.j5");
+        std::fs::write(&external_map, b"").unwrap();
+        assert_eq!(Path::new(&map_name(&maps, &external_map)), external_map);
         std::fs::write(&bin, crate::demo::SAMPLE).unwrap();
         std::fs::write(
             &lin,
-            "[A8BFB945]\nMapFile=missing.j5\n[83F44F0E]\nMapFile=listed.j7\n",
+            "[A8BFB945]\nMapFile=missing.j5\n[83F44F0E]\nMapFile=sub/listed.j7\n",
         )
         .unwrap();
         std::fs::write(
-            maps.join("listed.j7"),
+            nested.join("listed.j7"),
             include_bytes!("../../../../bins/J5v05l19_0923.j5"),
         )
         .unwrap();
 
         let ctx = egui::Context::default();
-        let mut editor = Editor::new(&ctx, None, None);
+        let mut storage = MemoryStorage::default();
+        eframe::set_value(&mut storage, "firmware_directory", &directory.path());
+        let mut editor = Editor::new(&ctx, None, Some(&storage));
+        assert_eq!(editor.directories.firmware_picker_dir(), directory.path());
         editor.links_path = Some(lin.clone());
+        editor.directories.maps = maps.clone();
         editor.open_bin(bin.clone()).unwrap();
         let mut dialog = editor.links_dialog.take().unwrap();
         assert!(dialog.error.as_deref().unwrap().contains("missing.j5"));
-        dialog.map = "listed.j7".into();
+        dialog.map = nested.join("listed.j7").to_string_lossy().into_owned();
         dialog.mode = Mode::Pick {
             signature: 0xa8bf_b945,
             remember: true,
@@ -394,12 +422,18 @@ mod tests {
         dialog.open_selected(&mut editor).unwrap();
 
         let saved = LinkFile::parse(&std::fs::read(&lin).unwrap()).unwrap();
-        assert_eq!(saved.map_for(crate::demo::SAMPLE), Some("listed.j7"));
-        let mut storage = MemoryStorage::default();
+        let binding = Path::new(saved.map_for(crate::demo::SAMPLE).unwrap());
+        assert_eq!(binding, Path::new("sub").join("listed.j7"));
         eframe::App::save(&mut editor, &mut storage);
-        let editor = Editor::new(&ctx, Some(bin), Some(&storage));
+        let mut editor = Editor::new(&ctx, None, Some(&storage));
+        assert_eq!(editor.directories.maps, maps);
+        assert_eq!(editor.directories.firmware_picker_dir(), opened);
+        assert_eq!(editor.directories.map_picker_dir(), nested);
+        editor.open_bin(bin).unwrap();
         assert!(editor.links_dialog.is_none());
         assert_eq!(editor.catalog_source, "listed.j7");
+        std::fs::remove_dir_all(opened).unwrap();
+        assert_eq!(editor.directories.firmware_picker_dir(), directory.path());
     }
 
     #[test]

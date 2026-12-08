@@ -25,6 +25,7 @@ impl Editor {
 
     pub(super) fn open_bin(&mut self, path: PathBuf) -> Result<(), String> {
         let image = firmware::open(&path).map_err(|error| error.to_string())?;
+        self.directories.opened_firmware(&path);
         self.image = image;
         self.passport.sync(&self.image);
         self.source = Some(path.clone());
@@ -38,7 +39,7 @@ impl Editor {
             match read_links(link_path) {
                 Ok(links) => {
                     database.get_or_insert_with(|| link_path.clone());
-                    match self.apply_links(link_path, &links) {
+                    match self.apply_links(&links) {
                         Ok(true) => return Ok(()),
                         Ok(false) => {}
                         Err(error) => {
@@ -57,7 +58,10 @@ impl Editor {
             true
         } else {
             self.set_catalog(Catalog::empty(), "Карта не загружена".into());
-            if let Some(map) = adjacent_reference(parent_dir(&path), self.image.software_id()) {
+            let software = self.image.software_id();
+            if let Some(map) = adjacent_reference(&self.directories.maps, software)
+                .or_else(|| adjacent_reference(parent_dir(&path), software))
+            {
                 match self.open_map(&map) {
                     Ok(()) => true,
                     Err(error) => {
@@ -85,7 +89,7 @@ impl Editor {
     fn open_links(&mut self, path: PathBuf) -> Result<(), String> {
         let links = read_links(&path)?;
         self.links_path = Some(path.clone());
-        if !self.apply_links(&path, &links)? {
+        if !self.apply_links(&links)? {
             self.notice = Some(format!(
                 "{} · сигнатура текущего BIN отсутствует",
                 path.display()
@@ -94,11 +98,11 @@ impl Editor {
         Ok(())
     }
 
-    fn apply_links(&mut self, link_path: &Path, links: &LinkFile) -> Result<bool, String> {
+    fn apply_links(&mut self, links: &LinkFile) -> Result<bool, String> {
         let Some(name) = links.map_for(self.image.bytes()) else {
             return Ok(false);
         };
-        let path = resolve_map(link_path, name)?;
+        let path = resolve_map(&self.directories.maps, name)?;
         self.load_map(&path, true)?;
         Ok(true)
     }
@@ -181,6 +185,7 @@ impl Editor {
             format!("Загружена карта {name}")
         });
         self.set_catalog(catalog, name);
+        self.directories.opened_map(path);
         Ok(())
     }
 
@@ -250,14 +255,12 @@ impl Editor {
     fn perform(&mut self, action: FileAction, context: &egui::Context) -> Result<(), String> {
         match action {
             FileAction::OpenBin => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("BIN", &["bin", "bak"])
-                    .pick_file()
-                {
+                if let Some(path) = pick_bin(self.directories.firmware_picker_dir()) {
                     self.request(FileAction::Load(path));
                     context.request_repaint();
                 }
             }
+            FileAction::EditDirectories => self.directories_dialog = true,
             FileAction::EditLinks => {
                 let directory = self
                     .source
@@ -388,10 +391,20 @@ fn adjacent_reference(directory: &Path, software: &str) -> Option<PathBuf> {
         })
 }
 
-pub(super) fn resolve_map(link_path: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn pick_bin(directory: PathBuf) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_directory(directory)
+        .add_filter("BIN", &["bin", "bak"])
+        .pick_file()
+}
+
+pub(super) fn resolve_map(directory: &Path, name: &str) -> Result<PathBuf, String> {
     let path = name.replace('\\', "/");
-    resolve_case_insensitive(parent_dir(link_path), Path::new(&path))
-        .ok_or_else(|| format!("Карта {name} из {} не найдена.", link_path.display()))
+    let path = Path::new(&path);
+    resolve_case_insensitive(directory, path).ok_or_else(|| {
+        let expected = directory.join(path);
+        format!("Карта {} не найдена.", expected.display())
+    })
 }
 
 fn resolve_case_insensitive(directory: &Path, name: &Path) -> Option<PathBuf> {
@@ -439,8 +452,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("renamed.bin");
         std::fs::write(&bin, crate::demo::SAMPLE).unwrap();
-        let maps = directory.path().join("Карты");
-        std::fs::create_dir(&maps).unwrap();
+        let calibration_directory = directory.path().join("cte");
+        let maps = calibration_directory.join("Карты");
+        std::fs::create_dir_all(&maps).unwrap();
         std::fs::write(maps.join("custom.j5"), MAP_0923).unwrap();
         std::fs::write(
             directory.path().join("CTP.LIN"),
@@ -449,7 +463,9 @@ mod tests {
         .unwrap();
 
         let ctx = egui::Context::default();
-        let editor = Editor::new(&ctx, Some(bin), None);
+        let mut editor = Editor::new(&ctx, None, None);
+        editor.directories.maps = calibration_directory;
+        editor.open_bin(bin).unwrap();
         assert!(editor.error.is_none());
         assert!(editor.catalog_source.eq_ignore_ascii_case("custom.j5"));
         assert_eq!(editor.catalog.build(), Build::Ctp0923);
@@ -467,6 +483,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        editor.directories.maps = directory.path().to_owned();
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         editor.request(FileAction::Load(links));
         let _ = ctx.run(egui::RawInput::default(), |ctx| editor.handle_actions(ctx));

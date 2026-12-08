@@ -1,4 +1,4 @@
-use super::{Editor, FileAction, theme};
+use super::{Editor, FileAction, directories::Directories, files, theme};
 use eframe::egui;
 use janvar_editor::firmware::Image;
 use janvar_flash::advanced::{FlashOptions, parse_checksum};
@@ -161,7 +161,13 @@ impl Setup {
         }
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, image: &Image, filename: &str) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        image: &Image,
+        filename: &str,
+        directories: &Directories,
+    ) {
         match self.action {
             Action::WriteFlash | Action::PrepareFlash => {
                 ui.horizontal(|ui| {
@@ -171,21 +177,21 @@ impl Setup {
                 if self.current {
                     ui.label(format!("{filename} · {}", image.software_id()));
                 } else {
-                    file_input(ui, &mut self.input, "Открыть BIN…", "BIN", &["bin", "bak"]);
+                    file_input(ui, &mut self.input, "Открыть BIN…", || {
+                        files::pick_bin(directories.firmware_picker_dir())
+                    });
                 }
                 if self.action == Action::PrepareFlash {
                     file_output(ui, &mut self.output, "prepared.bin", "BIN", "bin");
                 }
-                self.flash_options(ui);
+                self.flash_options(ui, directories);
             }
             Action::WriteEeprom => {
-                file_input(
-                    ui,
-                    &mut self.input,
-                    "Открыть EEPROM…",
-                    "EEPROM",
-                    &["eep", "bin"],
-                );
+                file_input(ui, &mut self.input, "Открыть EEPROM…", || {
+                    rfd::FileDialog::new()
+                        .add_filter("EEPROM", &["eep", "bin"])
+                        .pick_file()
+                });
             }
             Action::ReadFlash => file_output(ui, &mut self.output, "flash.bin", "BIN", "bin"),
             Action::ReadEeprom => file_output(ui, &mut self.output, "eeprom.eep", "EEPROM", "eep"),
@@ -209,7 +215,7 @@ impl Setup {
         }
     }
 
-    fn flash_options(&mut self, ui: &mut egui::Ui) {
+    fn flash_options(&mut self, ui: &mut egui::Ui, directories: &Directories) {
         let original = if self.action == Action::PrepareFlash {
             "Сохранить оригинал"
         } else {
@@ -237,8 +243,12 @@ impl Setup {
                 ui,
                 &mut self.starter_relay,
                 "Выбрать шаблон реле стартера…",
-                "BIN",
-                &["bin"],
+                || {
+                    rfd::FileDialog::new()
+                        .set_directory(directories.firmware_picker_dir())
+                        .add_filter("BIN", &["bin"])
+                        .pick_file()
+                },
             );
             if self.starter_relay.is_some() && ui.button("Убрать шаблон").clicked() {
                 self.starter_relay = None;
@@ -296,14 +306,11 @@ fn file_input(
     ui: &mut egui::Ui,
     selected: &mut Option<PathBuf>,
     label: &str,
-    filter: &str,
-    extensions: &[&str],
+    pick_file: impl FnOnce() -> Option<PathBuf>,
 ) {
     ui.horizontal(|ui| {
         if ui.button(label).clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter(filter, extensions)
-                .pick_file()
+            && let Some(path) = pick_file()
         {
             *selected = Some(path);
         }
@@ -557,7 +564,7 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
                 if setup.action != Action::PrepareFlash {
                     editor.programming.connection(ui);
                 }
-                setup.show(ui, &editor.image, &filename);
+                setup.show(ui, &editor.image, &filename, &editor.directories);
                 ui.horizontal(|ui| {
                     let cancel = ui.button("Отмена").clicked();
                     let start = ui.add(theme::primary(setup.action.confirm())).clicked();

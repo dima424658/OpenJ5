@@ -3,6 +3,7 @@ mod cells;
 mod chrome;
 mod curve;
 mod curve_plot;
+mod directories;
 mod files;
 mod flags;
 mod inspector;
@@ -56,6 +57,7 @@ impl View {
 enum FileAction {
     OpenBin,
     EditLinks,
+    EditDirectories,
     Load(PathBuf),
     Save,
     SaveAs,
@@ -70,6 +72,8 @@ pub struct Editor {
     reference_0738: Option<Catalog>,
     links_path: Option<PathBuf>,
     links_dialog: Option<links::Dialog>,
+    directories: directories::Directories,
+    directories_dialog: bool,
     catalog_source: String,
     navigation: Navigation,
     mapped: mapped::MappedEditor,
@@ -114,6 +118,8 @@ impl Editor {
                 .and_then(|storage| eframe::get_value::<Option<PathBuf>>(storage, "ctp_lin"))
                 .flatten(),
             links_dialog: None,
+            directories: directories::Directories::load(storage),
+            directories_dialog: false,
             mapped: mapped::MappedEditor::default(),
             catalog_source: name.into(),
             surface: Surface::default(),
@@ -334,6 +340,7 @@ impl Editor {
             || self.error.is_some()
             || self.programming.active()
             || self.links_dialog.is_some()
+            || self.directories_dialog
         {
             return;
         }
@@ -686,6 +693,9 @@ impl Editor {
             .frame(theme::panel(BG, Margin::same(15)))
             .show(context, |ui| self.workbench(ui));
         self.handle_actions(context);
+        if self.directories_dialog {
+            self.directories_dialog = self.directories.show(context);
+        }
         links::show(self, context);
         programming::show(self, context);
         self.text_edit_was_focused = text_edit_focused(context);
@@ -699,6 +709,7 @@ impl Editor {
 impl eframe::App for Editor {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "ctp_lin", &self.links_path);
+        self.directories.save(storage);
     }
 
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
