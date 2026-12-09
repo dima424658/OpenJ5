@@ -1,4 +1,4 @@
-use super::{ByteEdit, Edit, FirmwareError, Image, quantize_raw};
+use super::{Batch, ByteEdit, Edit, FirmwareError, Image, quantize_raw};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,17 +184,46 @@ impl MapCalibration {
         self.address(index)
     }
 
-    fn read(&self, bytes: &[u8], index: usize) -> Option<f64> {
+    pub fn cell_bytes<'a>(&self, image: &'a Image, index: usize) -> Option<&'a [u8]> {
+        self.compatible(image)
+            .then(|| self.bytes_at(image.bytes(), index))
+            .flatten()
+    }
+
+    fn bytes_at<'a>(&self, bytes: &'a [u8], index: usize) -> Option<&'a [u8]> {
         let address = self.address(index)?;
-        let raw = self
-            .encoding
-            .storage
-            .read(&bytes[address..address + self.encoding.storage.width()]);
+        bytes.get(address..address + self.encoding.storage.width())
+    }
+
+    fn read(&self, bytes: &[u8], index: usize) -> Option<f64> {
+        let raw = self.encoding.storage.read(self.bytes_at(bytes, index)?);
         Some(self.decode(raw))
     }
 
     pub fn set(&self, image: &mut Image, index: usize, value: f64) -> Result<(), FirmwareError> {
         self.set_cells(image, [(index, value)])
+    }
+
+    pub fn apply_batch(
+        &self,
+        image: &mut Image,
+        operation: Batch,
+        input: f64,
+    ) -> Result<(), FirmwareError> {
+        if !self.writable(image) {
+            return Err(FirmwareError::ReadOnly);
+        }
+        if !input.is_finite() {
+            return Err(FirmwareError::NonFinite);
+        }
+        let (min, max) = self.value_bounds();
+        let cells = (0..self.count())
+            .map(|index| {
+                let current = self.value(image, index).expect("valid mapped cell");
+                (index, operation.target(current, input).clamp(min, max))
+            })
+            .collect::<Vec<_>>();
+        self.set_cells(image, cells)
     }
 
     /// Updates cells as one undoable edit. The last value for each index wins.

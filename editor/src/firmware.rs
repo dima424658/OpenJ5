@@ -175,6 +175,7 @@ pub struct Image {
     checksums: Vec<Checksum>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    revision: u64,
 }
 
 impl Image {
@@ -187,6 +188,7 @@ impl Image {
             data,
             undo: Vec::new(),
             redo: Vec::new(),
+            revision: 0,
         })
     }
 
@@ -209,6 +211,11 @@ impl Image {
 
     pub fn saved_bytes(&self) -> &[u8] {
         &self.saved
+    }
+
+    /// Changes when the working image or its saved baseline is updated.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Reads the decoded value, returning `None` for a node outside the calibration.
@@ -352,11 +359,7 @@ impl Image {
         let mut edits = Vec::new();
         for index in 0..parameter.count() {
             let current = parameter.decode(self.data[spec.address + index]);
-            let target = match operation {
-                Batch::Set => input,
-                Batch::Shift => current + input,
-                Batch::Percent => current * (1.0 + input / 100.0),
-            };
+            let target = operation.target(current, input);
             let after = parameter.encode(target.clamp(spec.min, spec.max))?;
             let address = spec.address + index;
             let before = self.data[address];
@@ -416,6 +419,7 @@ impl Image {
             }
         }
         self.checksums = checksums(self.profile, &self.data);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -484,6 +488,7 @@ impl Image {
         self.saved.clone_from(&output);
         self.data = output;
         self.checksums = checksums(self.profile, &self.data);
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 

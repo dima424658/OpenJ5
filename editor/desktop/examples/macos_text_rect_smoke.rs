@@ -20,8 +20,8 @@ mod smoke {
 
     struct Close;
     impl eframe::App for Close {
-        fn update(&mut self, context: &egui::Context, _: &mut eframe::Frame) {
-            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 

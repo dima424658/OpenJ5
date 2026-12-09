@@ -1,5 +1,5 @@
 use super::{Editor, View, parse_value};
-use eframe::egui::{self, Event};
+use eframe::egui::{self, Event, Id, PointerButton, Pos2, Response, Role, Ui, WidgetInfo};
 use janvar_editor::firmware::{CalibrationKind, FirmwareError, Image, MapCalibration, Parameter};
 use std::ops::RangeInclusive;
 
@@ -20,6 +20,115 @@ impl Cursor {
         });
         self.index = index;
     }
+
+    pub fn select_range(&mut self, range: CellRange) {
+        self.index = range.end;
+        self.range = Some(range);
+    }
+}
+
+pub struct GridDrag {
+    pointer: Option<Pos2>,
+    anchor: Option<usize>,
+    target: Option<(usize, Id)>,
+    released: bool,
+}
+
+impl GridDrag {
+    pub fn new(ui: &Ui) -> Self {
+        Self {
+            pointer: ui.input(|input| input.pointer.interact_pos()),
+            anchor: None,
+            target: None,
+            released: false,
+        }
+    }
+
+    pub fn track(&mut self, index: usize, cell: &Response) {
+        let released = cell.drag_stopped_by(PointerButton::Primary);
+        if cell.dragged_by(PointerButton::Primary) || released {
+            self.anchor = Some(index);
+            self.released = released;
+        }
+        if self
+            .pointer
+            .is_some_and(|pointer| cell.interact_rect.contains(pointer))
+        {
+            self.target = Some((index, cell.id));
+        }
+    }
+
+    pub fn finish(self, ui: &Ui, cursor: Cursor) -> Option<super::Selection> {
+        let anchor = self.anchor?;
+        let (end, id) = self.target?;
+        if self.released {
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
+        let range = CellRange { anchor, end };
+        (cursor.range != Some(range) || cursor.index != end)
+            .then_some(super::Selection::Range(range))
+    }
+}
+
+pub fn selection_moved(
+    ui: &Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    selected: usize,
+) -> bool {
+    let id = ui.make_persistent_id(("grid selection", id));
+    ui.data_mut(|data| {
+        let changed = data.get_temp::<usize>(id) != Some(selected);
+        data.insert_temp(id, selected);
+        changed
+    })
+}
+
+pub fn grid_cell(
+    response: &Response,
+    current: bool,
+    selected: bool,
+    reveal: bool,
+    label: impl Fn() -> String,
+) -> bool {
+    let context = &response.ctx;
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), label()));
+    context.accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Cell);
+        node.set_selected(selected);
+    });
+    let move_focus = current
+        && context
+            .data_mut(|data| data.remove_temp::<bool>(Id::unique("move grid focus")))
+            .unwrap_or(false);
+    if move_focus || response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        context.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        context.data_mut(|data| data.insert_temp(Id::unique("grid focus"), response.id));
+    }
+    if (reveal || response.gained_focus()) && !response.interact_rect.contains_rect(response.rect) {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
+    response.clicked() || (!current && response.gained_focus())
+}
+
+pub(super) fn grid_has_focus(context: &egui::Context) -> bool {
+    let id = context.data(|data| data.get_temp::<Id>(Id::unique("grid focus")));
+    id.is_some_and(|id| context.memory(|memory| memory.has_focus(id)))
+}
+
+pub(super) fn move_grid_focus(context: &egui::Context) {
+    context.data_mut(|data| data.insert_temp(Id::unique("move grid focus"), true));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,13 +157,13 @@ impl CellRange {
     }
 }
 
-enum NumericTable {
+pub(super) enum NumericTable {
     Known(Parameter),
     Mapped(MapCalibration),
 }
 
 impl NumericTable {
-    fn dimensions(&self) -> (usize, usize) {
+    pub(super) fn dimensions(&self) -> (usize, usize) {
         let shape = match self {
             Self::Known(parameter) => parameter.spec().shape,
             Self::Mapped(calibration) => calibration.shape(),
@@ -119,7 +228,7 @@ impl Editor {
         }
     }
 
-    fn numeric_table(&self) -> Option<NumericTable> {
+    pub(super) fn numeric_table(&self) -> Option<NumericTable> {
         let entry = self.catalog.entries().get(self.selected)?;
         match entry.calibration_kind()? {
             CalibrationKind::Number | CalibrationKind::Table2D | CalibrationKind::Table3D => {}
@@ -142,18 +251,23 @@ impl Editor {
             .axes(columns);
         let (first_column, first_row) = (*x.start(), *y.start());
         let block = parse_block(text)?;
-        let width = block[0].len();
-        let height = block.len();
-        if width > columns.saturating_sub(first_column) || height > rows.saturating_sub(first_row) {
-            return Err("Блок не помещается в таблицу от выбранной ячейки.".into());
+        let width = block[0].len().min(columns.saturating_sub(first_column));
+        let height = block.len().min(rows.saturating_sub(first_row));
+        if width == 0 || height == 0 {
+            return Ok(());
         }
         let start = first_row * columns + first_column;
-        let cells = block.into_iter().enumerate().flat_map(|(row, values)| {
-            values
-                .into_iter()
-                .enumerate()
-                .map(move |(column, value)| (start + row * columns + column, value))
-        });
+        let cells = block
+            .into_iter()
+            .take(height)
+            .enumerate()
+            .flat_map(|(row, values)| {
+                values
+                    .into_iter()
+                    .take(width)
+                    .enumerate()
+                    .map(move |(column, value)| (start + row * columns + column, value))
+            });
         table
             .write(&mut self.image, cells)
             .map_err(|error| error.to_string())?;

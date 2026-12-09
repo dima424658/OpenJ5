@@ -27,14 +27,19 @@ impl Passport {
                     .spacing([12.0, 9.0])
                     .show(ui, |ui| {
                         for (input, field) in self.input.iter_mut().zip(PassportField::ALL) {
-                            ui.label(title(field));
+                            let mut title = RichText::new(title(field));
+                            if image.passport(field) != image.saved_passport(field) {
+                                title = title.color(ACCENT);
+                            }
+                            let label = ui.label(title);
                             if let Some(current) = image.passport(field) {
-                                let (address, width) = field.slot(image.profile());
-                                let response = ui.add(
-                                    egui::TextEdit::singleline(input)
-                                        .desired_width(128.0)
-                                        .font(egui::TextStyle::Monospace),
-                                );
+                                let response = ui
+                                    .add(
+                                        egui::TextEdit::singleline(input)
+                                            .min_size(egui::vec2(180.0, 0.0))
+                                            .font(egui::TextStyle::Monospace),
+                                    )
+                                    .labelled_by(label.id);
                                 let has_edit = input != current;
                                 let enter = response.lost_focus()
                                     && ui.input(|state| state.key_pressed(egui::Key::Enter));
@@ -47,20 +52,8 @@ impl Passport {
                                         .map_err(|error| error.to_string())?;
                                     *input = image.passport(field).unwrap_or_default().into();
                                 }
-                                let color = if image.passport(field) != image.saved_passport(field)
-                                {
-                                    ACCENT
-                                } else {
-                                    super::theme::MUTED
-                                };
-                                ui.colored_label(
-                                    color,
-                                    format!("0x{address:04X} · ASCII · {width}"),
-                                );
                             } else {
                                 ui.label(theme::caption("Поле не распознано"));
-                                ui.end_row();
-                                continue;
                             }
                             ui.end_row();
                         }

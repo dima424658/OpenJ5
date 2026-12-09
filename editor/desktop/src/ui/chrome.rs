@@ -4,16 +4,18 @@ use super::{Editor, FileAction, View};
 use eframe::egui::{self, Margin, RichText, Ui};
 use janvar_editor::firmware::{CalibrationKind, Image};
 
-pub fn footer(editor: &mut Editor, context: &egui::Context) {
-    egui::TopBottomPanel::bottom("status bar")
+pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
+    egui::Panel::bottom("status bar")
         .frame(theme::panel(PANEL, Margin::symmetric(14, 6)))
-        .show(context, |ui| {
+        .show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let valid = editor.image.checksums().iter().all(|sum| sum.valid());
                 let (status, color) = if valid {
                     ("Суммы сходятся", MINT)
-                } else {
+                } else if editor.image.can_edit_map() {
                     ("Суммы будут обновлены при сохранении", ACCENT)
+                } else {
+                    ("Суммы не сходятся · только просмотр", ACCENT)
                 };
                 theme::status_dot(ui, color);
                 let status = ui
@@ -24,8 +26,14 @@ pub fn footer(editor: &mut Editor, context: &egui::Context) {
                     .show(|ui| checksums(ui, &editor.image));
 
                 ui.separator();
+                let sample = editor.current_path().is_none();
+                let file = if sample {
+                    "Встроенный пример"
+                } else {
+                    "BIN"
+                };
                 ui.add(
-                    egui::Label::new(theme::caption(format!("BIN · {}", editor.file_name())))
+                    egui::Label::new(theme::caption(format!("{file} · {}", editor.file_name())))
                         .sense(egui::Sense::click()),
                 )
                 .context_menu(|ui| {
@@ -35,6 +43,9 @@ pub fn footer(editor: &mut Editor, context: &egui::Context) {
                         ui.close();
                     }
                 });
+                if sample && ui.button("Открыть BIN…").clicked() {
+                    editor.request(FileAction::OpenBin);
+                }
                 ui.separator();
                 if editor.catalog.entries().is_empty() {
                     ui.label(theme::caption(&editor.catalog_source));
@@ -100,7 +111,7 @@ pub fn tabs(editor: &mut Editor, ui: &mut Ui) {
                 ui.selectable_value(&mut editor.view, View::Surface, "Поверхность 3D");
             }
         }
-        let changes = editor.change_count();
+        let changes = editor.cached_change_count();
         ui.selectable_value(
             &mut editor.view,
             View::Changes,

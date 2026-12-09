@@ -217,7 +217,7 @@ fn consume_view_key(state: &mut egui::InputState) -> bool {
     pressed
 }
 
-pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
+pub(super) fn show(editor: &mut Editor, root: &mut egui::Ui) {
     #[cfg(target_os = "macos")]
     if let Some(native) = &editor.native_menu {
         let commands = native.commands();
@@ -227,9 +227,9 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
         return;
     }
 
-    egui::TopBottomPanel::top("application menu")
+    egui::Panel::top("application menu")
         .frame(theme::panel(theme::PANEL, Margin::symmetric(12, 3)))
-        .show(context, |ui| {
+        .show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &(label, commands) in GROUPS {
                     ui.menu_button(label, |ui| {
@@ -271,17 +271,21 @@ mod tests {
         pressed: bool,
     ) {
         let input = egui::RawInput {
-            modifiers,
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
             ..Default::default()
         };
-        let _ = context.run(input, |ctx| editor.input_events(ctx));
+        context
+            .run_pass(input, |ctx| editor.input_events(ctx))
+            .drop_without_applying_deltas();
     }
 
     #[test]
@@ -295,13 +299,16 @@ mod tests {
         assert!(editor.programming.active());
         assert!(!editor.programming.running());
         assert!(!Command::Ecu(programming::Action::ClearFlash).enabled(&editor));
-        let _ = context.run(egui::RawInput::default(), |ctx| editor.draw(ctx));
+        context
+            .run_ui(egui::RawInput::default(), |ui| editor.draw(ui))
+            .drop_without_applying_deltas();
     }
 
     #[test]
     fn d_switches_table_views_and_ignores_repeat_and_text_focus() {
         let context = egui::Context::default();
         let mut editor = Editor::new(&context, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
         send_key(&mut editor, &context, Key::D, Modifiers::NONE, true);
         assert!(editor.view == View::Surface);
         assert_eq!(editor.cursor.index, 17);
@@ -321,9 +328,11 @@ mod tests {
         assert_eq!(editor.cursor.index, 24);
 
         send_key(&mut editor, &context, Key::D, Modifiers::NONE, false);
-        let _ = context.run(egui::RawInput::default(), |ctx| editor.draw(ctx));
+        context
+            .run_ui(egui::RawInput::default(), |ui| editor.draw(ui))
+            .drop_without_applying_deltas();
         context.memory_mut(|memory| {
-            memory.request_focus(egui::Id::new(crate::ui::inspector::INPUT_ID));
+            memory.request_focus(egui::Id::unique(crate::ui::inspector::INPUT_ID));
         });
         send_key(&mut editor, &context, Key::D, Modifiers::NONE, true);
         assert!(editor.view == View::Graph);
@@ -334,7 +343,7 @@ mod tests {
         let context = egui::Context::default();
         let mut editor = Editor::new(&context, None, None);
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
-        context.memory_mut(|memory| memory.request_focus(egui::Id::new("table cell")));
+        context.memory_mut(|memory| memory.request_focus(egui::Id::unique("table cell")));
 
         send_key(&mut editor, &context, Key::Z, Modifiers::COMMAND, true);
         assert!(!editor.dirty());
@@ -372,7 +381,9 @@ mod tests {
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         send_key(&mut editor, &context, Key::S, Modifiers::COMMAND, true);
         assert!(matches!(editor.pending, Some(FileAction::Save)));
-        let _ = context.run(egui::RawInput::default(), |ctx| editor.handle_actions(ctx));
+        context
+            .run_pass(egui::RawInput::default(), |ctx| editor.handle_actions(ctx))
+            .drop_without_applying_deltas();
         assert!(editor.error.is_none());
         assert!(!editor.dirty());
         assert_eq!(std::fs::read(&path).unwrap(), editor.image.to_bin());
@@ -404,7 +415,9 @@ mod tests {
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
 
         send_key(&mut editor, &context, Key::S, Modifiers::COMMAND, true);
-        let _ = context.run(egui::RawInput::default(), |ctx| editor.draw(ctx));
+        context
+            .run_ui(egui::RawInput::default(), |ui| editor.draw(ui))
+            .drop_without_applying_deltas();
 
         let saved = janvar_editor::firmware::open(&path).unwrap();
         assert_eq!(saved.value(Parameter::FanOn, 0), Some(42.0));
@@ -420,7 +433,9 @@ mod tests {
         let mut editor = Editor::new(&context, None, None);
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         Command::Quit.run(&mut editor);
-        let _ = context.run(egui::RawInput::default(), |ctx| editor.draw(ctx));
+        context
+            .run_ui(egui::RawInput::default(), |ui| editor.draw(ui))
+            .drop_without_applying_deltas();
         assert!(matches!(editor.confirm, Some(FileAction::Close)));
         assert!(!editor.allow_close);
         assert!(editor.dirty());

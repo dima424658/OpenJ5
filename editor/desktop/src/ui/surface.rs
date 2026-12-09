@@ -1,4 +1,4 @@
-use super::theme::{self, ACCENT, BG, LINE, MUTED};
+use super::theme::{self, BG, LINE, MUTED};
 use super::{Selection, table};
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
 use eframe::egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, vec2};
@@ -40,13 +40,7 @@ impl Projector {
 }
 
 impl Surface {
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        image: &Image,
-        parameter: Parameter,
-        selected: usize,
-    ) -> Option<Selection> {
+    pub fn show(&mut self, ui: &mut Ui, image: &Image, parameter: Parameter) -> Option<Selection> {
         let values: Vec<_> = (0..parameter.count())
             .map(|index| super::current(image, parameter, index))
             .collect();
@@ -54,7 +48,6 @@ impl Surface {
             ui,
             [16, 16],
             &values,
-            selected,
             [
                 "об/мин",
                 if parameter == Parameter::Ignition {
@@ -75,7 +68,6 @@ impl Surface {
         ui: &mut Ui,
         shape: [usize; 2],
         values: &[f64],
-        selected: usize,
         axes: [&str; 3],
     ) -> Option<Selection> {
         let [columns, rows] = shape;
@@ -175,14 +167,10 @@ impl Surface {
                 Stroke::new(0.6_f32, Color32::from_black_alpha(65)),
             ));
         }
-        let point = nodes[selected].0;
-        painter.circle_filled(point, 4.7, BG);
-        painter.circle_stroke(point, 4.7, Stroke::new(2.0_f32, ACCENT));
-
         let click = response.clicked() || response.double_clicked();
         let pointer = response.interact_pointer_pos().filter(|_| click)?;
         let index = hit_node(nodes.iter().map(|node| node.0), pointer)?;
-        Some(Selection {
+        Some(Selection::Cell {
             index,
             edit: response.double_clicked(),
         })

@@ -12,7 +12,8 @@ pub const MINT: Color32 = Color32::from_rgb(102, 223, 189);
 pub const DANGER: Color32 = Color32::from_rgb(255, 145, 140);
 
 pub fn install(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size.y = 28.0;
@@ -37,7 +38,7 @@ pub fn install(ctx: &egui::Context) {
     visual.widgets.active.weak_bg_fill = visual.selection.bg_fill;
     visual.widgets.active.bg_fill = visual.selection.bg_fill;
     style.visuals = visual;
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 pub fn panel(color: Color32, margins: Margin) -> Frame {

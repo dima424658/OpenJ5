@@ -1,5 +1,5 @@
 use super::labels::format_table_value;
-use super::theme::{self, BG, LINE, MINT, MUTED, SELECTED_CELL};
+use super::theme::{self, BG, LINE, MINT, MUTED};
 use eframe::egui::{
     Align2, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
     epaint::TextShape, pos2, vec2,
@@ -201,15 +201,6 @@ impl CurvePlot<'_> {
                 painter.circle_filled(point, 2.2, MINT);
             }
         }
-        let point = points[selected];
-        painter.circle_filled(point, 4.8, SELECTED_CELL);
-        painter.text(
-            point - vec2(0.0, 8.0),
-            Align2::CENTER_BOTTOM,
-            format_table_value(value),
-            font,
-            SELECTED_CELL,
-        );
         if let Some(drag) = drag.filter(|drag| drag.released) {
             return Some(CurveAction::SetValue(drag.value));
         }
@@ -255,7 +246,7 @@ mod tests {
     fn axis_labels_use_two_decimals_without_horizontal_overlap() {
         let context = egui::Context::default();
         let x: Vec<_> = (0..32).map(|i| f64::from(i) * 255.0 / 31.0).collect();
-        let output = context.run(
+        let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(850.0, 480.0))),
                 ..Default::default()
@@ -272,6 +263,7 @@ mod tests {
                 });
             },
         );
+        output.textures_delta.clear();
         let labels: Vec<_> = output
             .shapes
             .iter()

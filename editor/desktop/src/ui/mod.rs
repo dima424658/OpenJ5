@@ -33,9 +33,24 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Selection {
-    index: usize,
-    edit: bool,
+enum Selection {
+    Cell { index: usize, edit: bool },
+    Range(cells::CellRange),
+}
+
+impl Selection {
+    fn apply(self, cursor: &mut cells::Cursor, extend: bool) -> Option<usize> {
+        match self {
+            Self::Cell { index, edit } => {
+                cursor.select(index, extend);
+                (edit && !extend).then_some(index)
+            }
+            Self::Range(range) => {
+                cursor.select_range(range);
+                None
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +71,7 @@ impl View {
 
 enum FileAction {
     OpenBin,
+    PickMap,
     EditLinks,
     EditDirectories,
     Load(PathBuf),
@@ -81,6 +97,7 @@ pub struct Editor {
     surface: Surface,
     selected: usize,
     cursor: cells::Cursor,
+    change_count_cache: Option<(u64, usize)>,
     text_edit_was_focused: bool,
     view: View,
     input: String,
@@ -125,6 +142,7 @@ impl Editor {
             surface: Surface::default(),
             selected: 0,
             cursor: cells::Cursor::default(),
+            change_count_cache: None,
             text_edit_was_focused: false,
             view: View::Data,
             input: String::new(),
@@ -142,6 +160,7 @@ impl Editor {
         if let Some(path) = path {
             editor.error = editor.open_bin(path).err();
         }
+        editor.view = View::Passport;
         editor
     }
 
@@ -157,6 +176,7 @@ impl Editor {
     }
 
     fn set_catalog(&mut self, catalog: Catalog, name: String) {
+        self.change_count_cache = None;
         self.navigation = Navigation::new(&catalog);
         self.catalog = catalog;
         self.catalog_source = name;
@@ -277,6 +297,18 @@ impl Editor {
             + usize::from(self.rom_changed())
     }
 
+    fn cached_change_count(&mut self) -> usize {
+        let revision = self.image.revision();
+        if let Some((cached_revision, count)) = self.change_count_cache
+            && revision == cached_revision
+        {
+            return count;
+        }
+        let count = self.change_count();
+        self.change_count_cache = Some((revision, count));
+        count
+    }
+
     fn changed_mapped(&self) -> Vec<(usize, usize, usize, f64, f64)> {
         if !self.dirty() {
             return Vec::new();
@@ -350,7 +382,9 @@ impl Editor {
                 .raw
                 .dropped_files
                 .iter()
-                .find_map(|file| file.path.clone())
+                .map(|file| file.path())
+                .find(|path| !path.as_os_str().is_empty())
+                .map(|path| path.to_owned())
         }) {
             self.request(FileAction::Load(path));
         }
@@ -367,23 +401,33 @@ impl Editor {
             }
             self.table_clipboard(context);
         }
-        let keyboard_in_use = context.wants_keyboard_input();
-        context.input_mut(|state| {
+        let keyboard_in_use = context.egui_wants_keyboard_input();
+        let grid_has_focus = self.view.is_calibration() && cells::grid_has_focus(context);
+        let movement = context.input_mut(|state| {
             if !menu::shortcut(self, state, editing)
-                && !keyboard_in_use
+                && (!keyboard_in_use || grid_has_focus)
                 && self.view.is_calibration()
             {
-                self.move_cell(state);
+                self.move_cell(state)
+            } else {
+                None
             }
         });
+        if grid_has_focus && let Some(moved) = movement {
+            context.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+            if moved {
+                cells::move_grid_focus(context);
+            }
+        }
     }
 
     fn start_table_input(&mut self, context: &egui::Context) {
         if let Some(parameter) = self.parameter() {
             if parameter.writable() {
                 self.input.clear();
-                context
-                    .memory_mut(|memory| memory.request_focus(egui::Id::new(inspector::INPUT_ID)));
+                context.memory_mut(|memory| {
+                    memory.request_focus(egui::Id::unique(inspector::INPUT_ID))
+                });
             }
         } else if let Some(entry) = self.catalog.entries().get(self.selected)
             && entry.flags.is_empty()
@@ -395,32 +439,36 @@ impl Editor {
         }
     }
 
-    fn move_cell(&mut self, input: &mut egui::InputState) {
-        let Some(parameter) = self.parameter() else {
-            return;
-        };
-        let columns = parameter.spec().shape.first().copied().unwrap_or(1);
-        let index = self.cursor.index;
+    fn move_cell(&mut self, input: &mut egui::InputState) -> Option<bool> {
+        let key = [
+            Key::ArrowRight,
+            Key::ArrowLeft,
+            Key::ArrowDown,
+            Key::ArrowUp,
+        ]
+        .into_iter()
+        .find(|key| input.key_pressed(*key))?;
+        let table = self.numeric_table()?;
+        if !input.consume_key(Modifiers::NONE, key) {
+            return None;
+        }
+        let (columns, rows) = table.dimensions();
+        let index = self.cursor.index.min(columns * rows - 1);
         let row = index / columns;
         let column = index % columns;
-        let next = if input.consume_key(Modifiers::NONE, Key::ArrowRight) && column + 1 < columns {
-            index + 1
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) && column > 0 {
-            index - 1
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowDown)
-            && index + columns < parameter.count()
-        {
-            index + columns
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) && row > 0 {
-            index - columns
-        } else {
-            index
+        let next = match key {
+            Key::ArrowRight if column + 1 < columns => index + 1,
+            Key::ArrowLeft if column > 0 => index - 1,
+            Key::ArrowDown if row + 1 < rows => index + columns,
+            Key::ArrowUp if row > 0 => index - columns,
+            _ => index,
         };
         if index != next {
             self.cursor
                 .select(next, self.view == View::Data && input.modifiers.shift);
             self.reset_input();
         }
+        Some(index != next)
     }
 
     fn workbench(&mut self, ui: &mut egui::Ui) {
@@ -432,12 +480,15 @@ impl Editor {
                 if let Err(error) = self.passport.show(ui, &mut self.image) {
                     self.error = Some(error);
                 }
+                if self.catalog.entries().is_empty() {
+                    self.map_picker_prompt(ui);
+                }
                 return;
             }
             View::Data | View::Graph | View::Surface => {}
         }
         let Some(entry) = self.catalog.entries().get(self.selected) else {
-            ui.label("Откройте карту J5 для этого BIN.");
+            self.map_picker_prompt(ui);
             return;
         };
         ui.add_space(3.0);
@@ -452,8 +503,7 @@ impl Editor {
         let selection = match self.parameter() {
             Some(parameter @ Parameter::Ignition) => {
                 if self.view == View::Surface {
-                    self.surface
-                        .show(ui, &self.image, parameter, self.cursor.index)
+                    self.surface.show(ui, &self.image, parameter)
                 } else {
                     table::show(ui, &self.image, parameter, self.cursor)
                 }
@@ -478,7 +528,7 @@ impl Editor {
                 if let Some(next) = scalar::fan_details(ui, &self.image, parameter) {
                     self.select_parameter(next, 0);
                 }
-                cell.clicked().then_some(Selection {
+                cell.clicked().then_some(Selection::Cell {
                     index: 0,
                     edit: cell.double_clicked(),
                 })
@@ -510,12 +560,19 @@ impl Editor {
         };
         if let Some(selection) = selection {
             let extend = self.view == View::Data && ui.input(|input| input.modifiers.shift);
-            self.cursor.select(selection.index, extend);
+            let edit = selection.apply(&mut self.cursor, extend);
             self.reset_input();
             ui.ctx().request_repaint();
-            if selection.edit && !extend && self.parameter().is_some_and(Parameter::writable) {
-                inspector::focus_value(ui, egui::Id::new(inspector::INPUT_ID), &self.input);
+            if edit.is_some() && self.parameter().is_some_and(Parameter::writable) {
+                inspector::focus_value(ui, egui::Id::unique(inspector::INPUT_ID), &self.input);
             }
+        }
+    }
+
+    fn map_picker_prompt(&mut self, ui: &mut egui::Ui) {
+        ui.label("Откройте карту J5 для этого BIN.");
+        if ui.add(theme::primary("Выбрать карту…")).clicked() {
+            self.request(FileAction::PickMap);
         }
     }
 
@@ -619,16 +676,17 @@ impl Editor {
         }
     }
 
-    fn draw(&mut self, context: &egui::Context) {
+    fn draw(&mut self, root: &mut egui::Ui) {
+        let context = &root.ctx().clone();
         self.input_events(context);
-        menu::show(self, context);
-        chrome::footer(self, context);
+        menu::show(self, root);
+        chrome::footer(self, root);
 
-        egui::SidePanel::left("calibrations")
-            .default_width(230.0)
-            .width_range(180.0..=330.0)
+        egui::Panel::left("calibrations")
+            .default_size(230.0)
+            .size_range(180.0..=330.0)
             .frame(theme::panel(PANEL, Margin::same(13)))
-            .show(context, |ui| {
+            .show(root, |ui| {
                 ui.set_min_width(ui.available_width());
                 let selected = if self.view == View::Passport {
                     Target::Passport
@@ -642,40 +700,37 @@ impl Editor {
                 }
             });
 
-        if self.view.is_calibration() && !self.catalog.entries().is_empty() {
-            egui::SidePanel::right("inspector")
-                .default_width(264.0)
-                .width_range(235.0..=350.0)
+        if self.view.is_calibration()
+            && self
+                .catalog
+                .entries()
+                .get(self.selected)
+                .is_some_and(|entry| entry.flags.is_empty())
+        {
+            egui::Panel::right("inspector")
+                .default_size(264.0)
+                .size_range(235.0..=350.0)
                 .frame(theme::panel(PANEL, Margin::same(14)))
-                .show(context, |ui| {
+                .show(root, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            let Some(entry) = self.catalog.entries().get(self.selected) else {
-                                return;
-                            };
+                            let entry = &self.catalog.entries()[self.selected];
                             ui.heading("Свойства");
                             ui.separator();
-                            if matches!(self.parameter(), None | Some(Parameter::AirCharge))
-                                && entry.flags.is_empty()
-                            {
+                            if matches!(self.parameter(), None | Some(Parameter::AirCharge)) {
                                 if let Err(error) = self.mapped.show_value(
                                     ui,
                                     &mut self.image,
                                     entry,
                                     self.cursor.index,
+                                    &mut self.batch_input,
                                 ) {
                                     self.error = Some(error);
                                 }
-                                ui.separator();
-                            }
-                            if !self.image.can_edit_map()
-                                || self.parameter() == Some(Parameter::AirCharge)
-                            {
-                                ui.monospace(entry.identifier());
                                 return;
                             }
-                            if let Some(action) = inspector::show(
+                            if let Some(action) = inspector::show_known(
                                 ui,
                                 &self.image,
                                 entry,
@@ -691,7 +746,7 @@ impl Editor {
 
         egui::CentralPanel::default()
             .frame(theme::panel(BG, Margin::same(15)))
-            .show(context, |ui| self.workbench(ui));
+            .show(root, |ui| self.workbench(ui));
         self.handle_actions(context);
         if self.directories_dialog {
             self.directories_dialog = self.directories.show(context);
@@ -712,8 +767,8 @@ impl eframe::App for Editor {
         self.directories.save(storage);
     }
 
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
-        self.draw(context);
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(root);
     }
 }
 
@@ -789,11 +844,13 @@ mod tests {
                 egui::Pos2::ZERO,
                 egui::vec2(1440.0, 900.0),
             )),
-            events,
-            modifiers,
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
             ..egui::RawInput::default()
         };
-        let output = ctx.run(input, |ctx| editor.draw(ctx));
+        let mut output = ctx.run_ui(input, |ui| editor.draw(ui));
+        output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
         output
     }
@@ -817,15 +874,33 @@ mod tests {
         }
     }
 
+    fn drag_grid(editor: &mut Editor, ctx: &egui::Context, start: egui::Pos2, end: egui::Pos2) {
+        frame(
+            editor,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(start),
+                pointer_button(start, true),
+            ],
+        );
+        frame(editor, ctx, vec![egui::Event::PointerMoved(end)]);
+        frame(editor, ctx, vec![pointer_button(end, false)]);
+    }
+
     #[test]
     fn workbench_follows_the_calibration_panel_divider() {
         use egui::containers::panel::PanelState;
 
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
         frame(&mut editor, &ctx, Vec::new());
 
-        let panel = |id| PanelState::load(&ctx, egui::Id::new(id)).unwrap().rect;
+        let panel = |id| {
+            PanelState::load(&ctx, egui::ViewportId::ROOT.root_ui_id().with(id))
+                .unwrap()
+                .outer_rect
+        };
         let initial_left = panel("calibrations");
         let initial_right = panel("inspector");
         let divider = egui::pos2(initial_left.right(), initial_left.center().y);
@@ -839,7 +914,6 @@ mod tests {
             ],
         );
         let output = frame(&mut editor, &ctx, vec![egui::Event::PointerMoved(target)]);
-        assert_eq!(panel("calibrations").right(), target.x);
         assert_eq!(panel("inspector"), initial_right);
 
         let title = labels::entry_title(&editor.catalog.entries()[editor.selected]);
@@ -847,12 +921,15 @@ mod tests {
             matches!(&shape.shape, egui::Shape::Text(text)
                 if text.galley.text() == title && shape.clip_rect.left() == target.x)
         }));
+        frame(&mut editor, &ctx, vec![pointer_button(target, false)]);
+        assert_eq!(panel("calibrations").right(), target.x);
     }
 
     #[test]
     fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
         let parameter = Parameter::Ignition;
         let indices = [0, 1, 2, 3, 16, 17, 18, 19];
         editor
@@ -866,6 +943,7 @@ mod tests {
             .unwrap();
         let values = |editor: &Editor| indices.map(|i| current(&editor.image, parameter, i));
         let before = values(&editor);
+        let before_paste = editor.image.bytes().to_vec();
 
         frame(&mut editor, &ctx, vec![egui::Event::Paste("5 6".into())]);
         assert_eq!(values(&editor), [5.0, 6.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
@@ -916,15 +994,51 @@ mod tests {
             matches!(command, egui::OutputCommand::CopyText(text) if text == "2\t3\n6\t7")
         }));
 
+        frame(&mut editor, &ctx, vec![key(Key::Escape)]);
+        frame(
+            &mut editor,
+            &ctx,
+            vec![egui::Event::PointerMoved(end), pointer_button(end, true)],
+        );
+        frame(&mut editor, &ctx, vec![egui::Event::PointerMoved(start)]);
+        assert_eq!(editor.cursor.range.unwrap().axes(16), [1..=2, 0..=1]);
+        frame(&mut editor, &ctx, vec![pointer_button(start, false)]);
+        let output = frame(&mut editor, &ctx, vec![egui::Event::Copy]);
+        assert!(output.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(text) if text == "2\t3\n6\t7")
+        }));
+
         frame(&mut editor, &ctx, vec![egui::Event::Paste("5 6".into())]);
         assert_eq!(values(&editor), [1.0, 5.0, 6.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
         editor.undo();
         assert_eq!(values(&editor), before);
 
         editor.cursor.select(15, false);
-        frame(&mut editor, &ctx, vec![egui::Event::Paste("5 6".into())]);
-        assert!(editor.error.is_some());
+        frame(
+            &mut editor,
+            &ctx,
+            vec![egui::Event::Paste("5 6\n7 8".into())],
+        );
+        assert!(editor.error.is_none());
+        assert_eq!(current(&editor.image, parameter, 15), 5.0);
+        assert_eq!(current(&editor.image, parameter, 31), 7.0);
+        assert_eq!(editor.cursor.range.unwrap().axes(16), [15..=15, 0..=1]);
         assert_eq!(values(&editor), before);
+        editor.undo();
+        assert_eq!(editor.image.bytes(), before_paste);
+
+        let last = parameter.count() - 1;
+        editor.cursor.select(last, false);
+        frame(
+            &mut editor,
+            &ctx,
+            vec![egui::Event::Paste("5 6\n7 8".into())],
+        );
+        assert!(editor.error.is_none());
+        assert_eq!(current(&editor.image, parameter, last), 5.0);
+        assert_eq!(editor.cursor.range.unwrap().axes(16), [15..=15, 15..=15]);
+        editor.undo();
+        assert_eq!(editor.image.bytes(), before_paste);
         editor.undo();
         assert!(!editor.dirty());
     }
@@ -948,12 +1062,34 @@ mod tests {
             [0, 1, columns, columns + 1].map(|index| calibration.value(image, index).unwrap())
         };
         let before = values(&editor.image);
-        frame(
+        let output = frame(
             &mut editor,
             &ctx,
             vec![egui::Event::Paste("0.25\t0,75\n0.5\t0.125".into())],
         );
         assert_eq!(values(&editor.image), [0.25, 0.75, 0.5, 0.125]);
+        let cell = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == label && (255.0..1150.0).contains(&text.pos.x) =>
+                    {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        drag_grid(
+            &mut editor,
+            &ctx,
+            cell(&labels::format_table_value(0.25)),
+            cell(&labels::format_table_value(0.125)),
+        );
+        assert_eq!(editor.cursor.range.unwrap().axes(columns), [0..=1, 0..=1]);
+        assert_eq!(editor.cursor.index, columns + 1);
         editor.undo();
         assert_eq!(values(&editor.image), before);
         assert!(!editor.image.can_undo());
@@ -983,7 +1119,8 @@ mod tests {
         let output = frame(&mut editor, &ctx, Vec::new());
         let status = text_position(&output, "Суммы сходятся").unwrap();
         for label in [
-            "BIN · J5v05l19.bin",
+            "Встроенный пример · J5v05l19.bin",
+            "Открыть BIN…",
             "Карта · J5V05L19_738.j5",
             "CTP 3.21.0738",
         ] {
@@ -1010,10 +1147,48 @@ mod tests {
     }
 
     #[test]
+    fn dragging_along_a_curve_table_selects_a_contiguous_range() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Idle, 0);
+        let output = frame(&mut editor, &ctx, Vec::new());
+        let cell_below = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() * 0.5 + egui::vec2(0.0, 28.0))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let coordinate = |index| {
+            format!(
+                "{} °C",
+                janvar_editor::firmware::idle_temperature(index).unwrap()
+            )
+        };
+        drag_grid(
+            &mut editor,
+            &ctx,
+            cell_below(&coordinate(1)),
+            cell_below(&coordinate(4)),
+        );
+        assert_eq!(
+            editor.cursor.range.unwrap().axes(Parameter::Idle.count()),
+            [1..=4, 0..=0]
+        );
+    }
+
+    #[test]
     fn typing_on_a_selected_table_cell_can_be_cancelled_or_applied() {
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
         frame(&mut editor, &ctx, Vec::new());
+        assert_eq!(editor.cached_change_count(), 0);
 
         frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
         assert_eq!(editor.input, "-25,3");
@@ -1025,7 +1200,72 @@ mod tests {
         frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
         frame(&mut editor, &ctx, vec![key(Key::Enter)]);
         assert_eq!(editor.input, "-25.5");
-        assert_eq!(editor.change_count(), 1);
+        assert_eq!(editor.cached_change_count(), 1);
+        editor.undo();
+        assert_eq!(editor.cached_change_count(), 0);
+        editor.redo();
+        assert_eq!(editor.cached_change_count(), 1);
+    }
+
+    #[test]
+    fn focused_ignition_cell_moves_selection_and_focus_with_arrow_keys() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
+        let output = frame(&mut editor, &ctx, Vec::new());
+        let position = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == "21.0" && (260.0..450.0).contains(&text.pos.x) =>
+                {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("first ignition cell");
+        frame(
+            &mut editor,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(position),
+                pointer_button(position, true),
+            ],
+        );
+        frame(&mut editor, &ctx, vec![pointer_button(position, false)]);
+        assert_eq!(editor.cursor.index, 0);
+        assert!(cells::grid_has_focus(&ctx));
+        let old_focus = ctx.memory(|memory| memory.focused());
+        frame(&mut editor, &ctx, vec![key(Key::ArrowRight)]);
+        assert_eq!(editor.cursor.index, 1);
+        assert!(cells::grid_has_focus(&ctx));
+        assert_ne!(ctx.memory(|memory| memory.focused()), old_focus);
+    }
+
+    #[test]
+    fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("readonly.bin");
+        let mut bytes = demo::SAMPLE.to_vec();
+        bytes[0x600a..0x600e].copy_from_slice(b"J5.1");
+        bytes[0x6020..0x6028].copy_from_slice(b"J5REVIEW");
+        bytes[0x80] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(&ctx, Some(path), None);
+        assert!(!editor.image.can_edit_map());
+        assert!(editor.image.checksums().iter().any(|sum| !sum.valid()));
+        let output = frame(&mut editor, &ctx, Vec::new());
+        for label in ["Суммы не сходятся · только просмотр", "Выбрать карту…"]
+        {
+            assert!(
+                output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+                )),
+                "Missing {label}"
+            );
+        }
     }
 
     #[test]
@@ -1040,6 +1280,15 @@ mod tests {
             .unwrap();
         editor.select(index);
         let output = frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.parameter().is_none());
+        assert_eq!(editor.cursor.index, 0);
+        frame(&mut editor, &ctx, vec![key(Key::ArrowRight)]);
+        assert_eq!(editor.cursor.index, 1);
+        frame(&mut editor, &ctx, vec![key(Key::ArrowLeft)]);
+        assert_eq!(editor.cursor.index, 0);
+        assert!(!output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with("X  ")
+        )));
         let apply_labels: Vec<_> = output
             .shapes
             .iter()
@@ -1076,15 +1325,22 @@ mod tests {
         );
         let output = frame(&mut editor, &ctx, vec![pointer_button(graph_tab, false)]);
         assert!(editor.view == View::Graph);
-        let selected_point = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Circle(circle)
-                if circle.fill == theme::SELECTED_CELL && circle.radius == 4.8 =>
-            {
-                Some(circle.center)
-            }
-            _ => None,
-        });
-        let point = selected_point.unwrap();
+        assert!(!output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Circle(circle) if circle.fill == theme::SELECTED_CELL
+        )));
+        let point = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle)
+                    if circle.fill == theme::MINT && circle.radius == 2.2 =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .expect("first curve point");
         let target = point - egui::vec2(0.0, 40.0);
         frame(
             &mut editor,
@@ -1120,11 +1376,12 @@ mod tests {
     fn editing_a_surface_node_through_inspector_updates_the_grid() {
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        editor.select_parameter(Parameter::Ignition, 17);
         frame(&mut editor, &ctx, Vec::new());
 
         editor.view = View::Surface;
         editor.input.clear();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(inspector::INPUT_ID)));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(inspector::INPUT_ID)));
         frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
         assert_eq!(editor.input, "-25,3");
         frame(
@@ -1150,11 +1407,81 @@ mod tests {
     }
 
     #[test]
+    fn mapped_table_inspector_uses_shared_controls_and_nudges_one_cell() {
+        let context = egui::Context::default();
+        let mut editor = Editor::new(&context, None, None);
+        let index = editor
+            .catalog
+            .entries()
+            .iter()
+            .position(|entry| entry.address == Some(0x8E2A))
+            .unwrap();
+        editor.select(index);
+        let calibration = editor.catalog.entries()[index]
+            .numeric(&editor.image)
+            .unwrap();
+        let initial_value = calibration.value(&editor.image, 0).unwrap();
+        let next_cell = calibration.value(&editor.image, 1);
+        let output = frame(&mut editor, &context, Vec::new());
+        let position = |label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        for label in [
+            "Выбранная ячейка",
+            "Применить",
+            "Все точки",
+            "Адрес",
+            "Байт",
+        ] {
+            assert!(position(label).is_some(), "Missing {label}");
+        }
+        let plus = position("+").unwrap();
+        frame(
+            &mut editor,
+            &context,
+            vec![egui::Event::PointerMoved(plus), pointer_button(plus, true)],
+        );
+        frame(&mut editor, &context, vec![pointer_button(plus, false)]);
+        assert_eq!(
+            calibration.value(&editor.image, 0),
+            Some(initial_value + calibration.step())
+        );
+        assert_eq!(calibration.value(&editor.image, 1), next_cell);
+        editor.undo();
+        assert_eq!(calibration.value(&editor.image, 0), Some(initial_value));
+    }
+
+    #[test]
     fn passport_and_checkbox_groups_render_and_appear_in_changes() {
         let ctx = egui::Context::default();
         let mut editor = Editor::new(&ctx, None, None);
+        assert!(editor.view == View::Passport);
+        editor.select_parameter(Parameter::Ignition, 17);
+        let output = frame(&mut editor, &ctx, Vec::new());
+        for label in ["Смещение в J5", "Начало в BIN", "Единицы в J5"] {
+            assert!(!output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+            )));
+        }
         editor.view = View::Passport;
-        frame(&mut editor, &ctx, Vec::new());
+        let output = frame(&mut editor, &ctx, Vec::new());
+        assert!(!output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text().contains("· ASCII ·")
+        )));
+        let hardware_number = editor
+            .image
+            .passport(PassportField::HardwareNumber)
+            .unwrap();
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == hardware_number
+                    && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+        )));
         editor
             .image
             .set_passport(PassportField::EngineType, "SAMARA")

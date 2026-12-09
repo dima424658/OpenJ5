@@ -20,9 +20,13 @@ pub fn install_text_input_guard(context: &eframe::CreationContext<'_>) {
 
     // SAFETY: The creation context keeps the AppKit window and its NSView alive.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let class = view.as_super().as_super().class();
-    if class.name() != "WinitView" {
-        return;
+    // AccessKit can already have subclassed the view when eframe calls us.
+    let mut class = view.as_super().as_super().class();
+    while class.name() != "WinitView" {
+        let Some(superclass) = class.superclass() else {
+            return;
+        };
+        class = superclass;
     }
     let selector = sel!(firstRectForCharacterRange:actualRange:);
     let Some(method) = class.instance_method(selector) else {

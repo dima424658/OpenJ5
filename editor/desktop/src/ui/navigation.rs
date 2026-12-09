@@ -78,11 +78,15 @@ impl Navigation {
     pub fn show(&mut self, ui: &mut Ui, catalog: &Catalog, selected: Target) -> Option<Target> {
         ui.heading("Калибровки");
         ui.add_space(3.0);
-        ui.add(
+        let search = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Имя, адрес или ID")
                 .desired_width(f32::INFINITY),
         );
+        ui.ctx().accesskit_node_builder(search.id, |node| {
+            node.set_role(egui::accesskit::Role::SearchInput);
+            node.set_label("Поиск калибровок");
+        });
         ui.separator();
 
         let mut next = None;

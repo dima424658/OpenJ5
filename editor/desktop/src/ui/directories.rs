@@ -48,7 +48,7 @@ impl Directories {
     }
 
     pub(super) fn show(&mut self, context: &egui::Context) -> bool {
-        let dialog = egui::Modal::new(egui::Id::new("editor-directories")).show(context, |ui| {
+        let dialog = egui::Modal::new(egui::Id::unique("editor-directories")).show(context, |ui| {
             ui.set_width(460.0);
             ui.heading("Каталоги");
             for (label, directory, last) in [

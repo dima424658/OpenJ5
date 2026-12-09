@@ -18,7 +18,7 @@ pub(super) fn is_map(path: &Path) -> bool {
         })
 }
 
-fn pick_map(directory: PathBuf) -> Option<PathBuf> {
+pub(super) fn pick_map(directory: PathBuf) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_directory(directory)
         .add_filter("Карты CTP", MAP_EXTENSIONS)
@@ -234,7 +234,8 @@ impl Dialog {
         else {
             unreachable!()
         };
-        let path = super::files::resolve_map(&editor.directories.maps, &self.map)?;
+        let path =
+            super::files::resolve_map(&editor.directories.maps, &self.database.path, &self.map)?;
         editor.load_map(&path, true)?;
         if remember {
             let name = map_name(&editor.directories.maps, &path);
@@ -282,7 +283,7 @@ pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
         return;
     };
     let edit = matches!(dialog.mode, Mode::Edit);
-    let response = egui::Modal::new(egui::Id::new("ctp-links")).show(ctx, |ui| {
+    let response = egui::Modal::new(egui::Id::unique("ctp-links")).show(ctx, |ui| {
         ui.set_width(550.0);
         ui.heading(if edit {
             "База калибровок"
@@ -376,6 +377,10 @@ mod tests {
 
             fn set_string(&mut self, key: &str, value: String) {
                 self.0.insert(key.to_owned(), value);
+            }
+
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
             }
 
             fn flush(&mut self) {}

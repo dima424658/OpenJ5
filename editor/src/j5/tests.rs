@@ -411,3 +411,28 @@ fn mapped_edits_round_and_clamp_before_writing() {
     assert!(fan.set(&mut image, 0, f64::INFINITY).is_err());
     assert_eq!(fan.value(&image, 0), Some(-40.0));
 }
+
+#[test]
+fn mapped_table_batch_updates_all_cells_as_one_edit() {
+    use crate::firmware::{Batch, Image};
+
+    let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    let map = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let table = map.entries()[map.find(Parameter::Ignition).unwrap()]
+        .numeric(&image)
+        .unwrap();
+    let original = image.bytes().to_vec();
+    table.apply_batch(&mut image, Batch::Set, 25.3).unwrap();
+    assert!((0..table.count()).all(|index| table.value(&image, index) == Some(25.5)));
+    table.apply_batch(&mut image, Batch::Shift, 1.0).unwrap();
+    assert_eq!(table.value(&image, 0), Some(26.5));
+    table
+        .apply_batch(&mut image, Batch::Percent, 1000.0)
+        .unwrap();
+    assert_eq!(table.value(&image, 0), Some(63.5));
+    for _ in 0..3 {
+        assert!(image.undo());
+    }
+    assert_eq!(image.bytes(), original);
+    assert!(!image.can_undo());
+}

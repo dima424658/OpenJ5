@@ -1,8 +1,7 @@
 use super::Selection;
 use super::cells::{CellRange, Cursor};
 use super::curve_plot::{drag_point, draw_y_axis};
-use super::labels;
-use super::theme::{self, BG, LINE, MINT, MUTED, SELECTED_CELL};
+use super::theme::{self, BG, LINE, MINT, MUTED};
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use janvar_editor::firmware::{Image, Parameter, idle_temperature};
 
@@ -23,16 +22,25 @@ pub fn show(
     };
     let coordinates = (0..values.len())
         .map(|index| format!("{} °C", idle_temperature(index).expect("idle node")));
-    let active = selection.map_or(cursor.index, |selection| selection.index);
+    let active = match selection {
+        Some(Selection::Cell { index, .. }) => index,
+        _ => cursor.index,
+    };
     let range = if show_graph {
         Some(CellRange::single(active))
     } else {
         cursor.range
     };
-    if let Some((index, edit)) =
-        super::point_strip::show(ui, "idle curve points", coordinates, &values, active, range)
-    {
-        selection = Some(Selection { index, edit });
+    if let Some(points_selection) = super::point_strip::show(
+        ui,
+        "idle curve points",
+        coordinates,
+        &values,
+        active,
+        range,
+        !show_graph,
+    ) {
+        selection = Some(points_selection);
     }
     Ok(selection)
 }
@@ -96,7 +104,7 @@ fn show_plot(
         response.rect.right_bottom() - vec2(11.0, 12.0),
         Align2::RIGHT_BOTTOM,
         "°C",
-        small.clone(),
+        small,
         MUTED,
     );
     let mut points: Vec<Pos2> = values
@@ -132,42 +140,22 @@ fn show_plot(
             .clamp(plot.top(), plot.bottom());
     }
     painter.add(Shape::line(points.clone(), Stroke::new(2.3_f32, MINT)));
-    for (index, point) in points.iter().enumerate() {
-        painter.circle_filled(
-            *point,
-            if index == selected { 5.0 } else { 2.6 },
-            if index == selected {
-                SELECTED_CELL
-            } else {
-                MINT
-            },
-        );
+    for &point in &points {
+        painter.circle_filled(point, 2.6, MINT);
     }
-    let current = points[selected];
-    painter.line_segment(
-        [current, pos2(current.x, plot.bottom())],
-        Stroke::new(1.0_f32, SELECTED_CELL),
-    );
-    painter.text(
-        current - vec2(0.0, 9.0),
-        Align2::CENTER_BOTTOM,
-        labels::format_table_value(displayed),
-        small,
-        SELECTED_CELL,
-    );
 
     let selection = response
         .interact_pointer_pos()
         .filter(|_| response.clicked() || response.double_clicked())
         .filter(|position| plot.expand(10.0).contains(*position))
-        .map(|position| Selection {
+        .map(|position| Selection::Cell {
             index: (((position.x - plot.left()) / plot.width()) * (values.len() - 1) as f32)
                 .round()
                 .clamp(0.0, (values.len() - 1) as f32) as usize,
             edit: response.double_clicked(),
         });
 
-    Ok(selection.or(moved.then_some(Selection {
+    Ok(selection.or(moved.then_some(Selection::Cell {
         index: selected,
         edit: false,
     })))

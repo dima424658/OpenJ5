@@ -558,7 +558,7 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
     editor.programming.dialog = match dialog {
         Dialog::Setup(mut setup) => {
             let filename = editor.file_name();
-            let modal = egui::Modal::new(egui::Id::new("ecu-setup")).show(context, |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("ecu-setup")).show(context, |ui| {
                 ui.set_width(420.0);
                 ui.heading(setup.action.label());
                 if setup.action != Action::PrepareFlash {
@@ -601,7 +601,7 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
                 context.request_repaint();
                 Some(Dialog::Finished(result))
             } else {
-                egui::Modal::new(egui::Id::new("ecu-progress")).show(context, |ui| {
+                egui::Modal::new(egui::Id::unique("ecu-progress")).show(context, |ui| {
                     ui.set_width(420.0);
                     task.show(ui);
                 });
@@ -609,7 +609,7 @@ pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
             }
         }
         Dialog::Finished(result) => {
-            let modal = egui::Modal::new(egui::Id::new("ecu-result")).show(context, |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("ecu-result")).show(context, |ui| {
                 ui.set_max_width(420.0);
                 let open = match &result {
                     Ok(completion) => {

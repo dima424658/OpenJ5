@@ -1,4 +1,4 @@
-use super::cells::{CellRange, Cursor};
+use super::cells::{self, CellRange, Cursor};
 use super::curve_plot::{CurveAction, CurvePlot};
 use super::labels::{format_table_value, trim_decimal};
 use super::point_strip;
@@ -6,6 +6,7 @@ use super::surface::Surface;
 use super::theme::{self, ACCENT, SELECTED_CELL};
 use super::{inspector, scalar, table};
 use eframe::egui::{self, Ui};
+use inspector::{CellDetails, ValueAction};
 use janvar_editor::firmware::{Image, MapCalibration, MappedError};
 use janvar_editor::j5::Entry;
 use std::ops::Range;
@@ -38,7 +39,7 @@ impl MappedEditor {
     pub fn start_input(&mut self, context: &egui::Context, entry: usize, cell: usize) {
         self.target = Some((entry, cell));
         self.input.clear();
-        context.memory_mut(|memory| memory.request_focus(egui::Id::new(INPUT_ID)));
+        context.memory_mut(|memory| memory.request_focus(egui::Id::unique(INPUT_ID)));
     }
 
     pub fn show_value(
@@ -47,6 +48,7 @@ impl MappedEditor {
         image: &mut Image,
         entry: &Entry,
         selected: usize,
+        batch_input: &mut String,
     ) -> Result<(), String> {
         let Ok(calibration) = entry.numeric(image) else {
             return Ok(());
@@ -60,47 +62,67 @@ impl MappedEditor {
             self.input = current.to_string();
             self.target = Some(target);
         }
-        let apply_on_enter = ui
-            .horizontal_wrapped(|ui| {
-                let id = egui::Id::new(INPUT_ID);
-                if super::cancel_number_input(ui, id) {
-                    self.input = current.to_string();
-                }
-                let response = ui.add_enabled(
-                    writable,
-                    egui::TextEdit::singleline(&mut self.input)
-                        .id(id)
-                        .desired_width(110.0),
-                );
-                ui.label(theme::caption(unit));
-                writable
-                    && response.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            })
-            .inner;
-        if ui
-            .add_enabled(writable, theme::primary("Применить"))
-            .clicked()
-            || apply_on_enter
-        {
-            let value = super::parse_value(&self.input)?;
-            calibration
-                .set(image, selected, value)
-                .map_err(|error| error.to_string())?;
-            self.input = calibration
-                .value(image, selected)
-                .expect("valid node")
-                .to_string();
+        let saved = calibration
+            .saved_value(image, selected)
+            .expect("valid saved node");
+        let note = if writable {
+            None
+        } else if image.can_edit_map() {
+            Some("Просмотр. Смещение находится вне области разрешённой записи.")
+        } else {
+            Some("Просмотр. Для этой версии BIN схема контрольных сумм ещё не проверена.")
+        };
+        let action = inspector::show(
+            ui,
+            CellDetails {
+                id: egui::Id::unique(INPUT_ID),
+                dimensions: calibration.shape().len(),
+                unit,
+                location: match *calibration.shape() {
+                    [columns] => Some(format!(
+                        "X {}",
+                        axis_coordinate(entry, image, 0, selected % columns)
+                    )),
+                    [columns, _] => Some(format!(
+                        "X {} · Y {}",
+                        axis_coordinate(entry, image, 0, selected % columns),
+                        axis_coordinate(entry, image, 1, selected / columns),
+                    )),
+                    _ => None,
+                },
+                value: current.to_string(),
+                saved: (saved != current).then(|| saved.to_string()),
+                address: calibration
+                    .byte_address(selected)
+                    .expect("valid node address"),
+                bytes: calibration
+                    .cell_bytes(image, selected)
+                    .expect("valid node bytes"),
+                step: calibration.step(),
+                writable,
+                note,
+            },
+            &mut self.input,
+            batch_input,
+        );
+        let Some(action) = action else {
+            return Ok(());
+        };
+        match action {
+            ValueAction::Apply => {
+                calibration.set(image, selected, super::parse_value(&self.input)?)
+            }
+            ValueAction::Nudge(delta) => calibration.set(image, selected, current + delta),
+            ValueAction::Restore => calibration.set(image, selected, saved),
+            ValueAction::Batch(operation) => {
+                calibration.apply_batch(image, operation, super::parse_value(batch_input)?)
+            }
         }
-
-        if !writable {
-            let reason = if image.can_edit_map() {
-                "Просмотр. Смещение находится вне области разрешённой записи."
-            } else {
-                "Просмотр. Для этой версии BIN схема контрольных сумм ещё не проверена."
-            };
-            ui.label(theme::caption(reason));
-        }
+        .map_err(|error| error.to_string())?;
+        self.input = calibration
+            .value(image, selected)
+            .expect("valid node")
+            .to_string();
         Ok(())
     }
 
@@ -128,22 +150,6 @@ impl MappedEditor {
         cursor.index = (cursor.index).min(calibration.count() - 1);
         let writable = calibration.writable(image);
         let unit = value_unit(entry, &calibration);
-        let axis_coordinate = |axis, index| {
-            entry
-                .axis_value(image, axis, index)
-                .filter(|value| value.is_finite())
-                .map_or_else(|| format!("#{}", index + 1), format_table_value)
-        };
-        if let Some(&columns) = calibration.shape().first() {
-            let mut coordinates = format!("X  {}", axis_coordinate(0, cursor.index % columns));
-            if calibration.shape().len() == 2 {
-                coordinates.push_str(&format!(
-                    "  ·  Y  {}",
-                    axis_coordinate(1, cursor.index / columns)
-                ));
-            }
-            ui.label(theme::caption(coordinates));
-        }
         if calibration.shape().is_empty() {
             let value = calibration.value(image, 0).expect("scalar value");
             let cell = scalar::show(ui, value, unit, cursor.range.is_some());
@@ -152,7 +158,7 @@ impl MappedEditor {
             }
             if cell.double_clicked() && writable {
                 self.input = value.to_string();
-                inspector::focus_value(ui, egui::Id::new(INPUT_ID), &self.input);
+                inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
             }
             return Ok(());
         }
@@ -165,14 +171,10 @@ impl MappedEditor {
         if let Some(surface) = surface
             && let [_, _] = *calibration.shape()
         {
-            if let Some(selection) = surface.show_values(
-                ui,
-                [columns, rows],
-                &values,
-                cursor.index,
-                ["Столбец", "Строка", unit],
-            ) {
-                cursor.select(selection.index, false);
+            if let Some(selection) =
+                surface.show_values(ui, [columns, rows], &values, ["Столбец", "Строка", unit])
+            {
+                selection.apply(cursor, false);
             }
             return Ok(());
         }
@@ -255,75 +257,106 @@ impl MappedEditor {
             } else {
                 cursor.range
             };
-            if let Some((index, edit)) =
-                point_strip::show(ui, entry.offset, coordinates, &values, cursor.index, range)
-            {
+            if let Some(selection) = point_strip::show(
+                ui,
+                entry.offset,
+                coordinates,
+                &values,
+                cursor.index,
+                range,
+                !show_graph,
+            ) {
                 let extend = !show_graph && ui.input(|input| input.modifiers.shift);
-                cursor.select(index, extend);
-                if edit && !extend && writable {
+                if let Some(index) = selection.apply(cursor, extend)
+                    && writable
+                {
                     self.target = Some((entry.offset, index));
                     self.input = values[index].to_string();
-                    inspector::focus_value(ui, egui::Id::new(INPUT_ID), &self.input);
+                    inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
                 }
             }
             return Ok(());
         }
         let x_labels: Vec<_> = (0..columns)
-            .map(|index| axis_coordinate(0, index))
+            .map(|index| axis_coordinate(entry, image, 0, index))
             .collect();
-        let y_labels: Vec<_> = (0..rows).map(|index| axis_coordinate(1, index)).collect();
-        let column_width = table::axis_width(ui, &x_labels);
-        let row_header_width = table::axis_width(ui, &y_labels);
+        let y_labels: Vec<_> = (0..rows)
+            .map(|index| axis_coordinate(entry, image, 1, index))
+            .collect();
+        let values_text: Vec<_> = values.iter().copied().map(format_table_value).collect();
+        let row_header_width = table::axis_width(
+            ui,
+            std::iter::once("Y / X").chain(y_labels.iter().map(String::as_str)),
+        )
+        .max(49.0);
+        let fit_width = (ui.available_width() - row_header_width) / columns as f32;
+        let column_width =
+            table::axis_width(ui, x_labels.iter().chain(&values_text).map(String::as_str))
+                .max(fit_width);
         let axes = cursor.range.map(|range| range.axes(columns));
         let range = cursor.range;
-        ui.horizontal_wrapped(|ui| {
-            for (axis, name) in ["X", "Y"].into_iter().enumerate() {
-                if let Some(label) = entry.axis_label(axis) {
-                    ui.label(theme::caption(format!("{name} · {label}")));
-                }
-            }
+        let selected = cursor.index;
+        let reveal_selected = cells::selection_moved(ui, entry.offset, selected);
+        let captions = [0, 1].map(|axis| {
+            entry
+                .axis_label(axis)
+                .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
         });
+        table::axis_captions(ui, captions.each_ref().map(|label| label.as_deref()));
         egui::ScrollArea::both()
             .id_salt(entry.offset)
+            .max_height((ui.available_height() - 38.0).max(0.0))
             .show(ui, |ui| {
+                let mut drag = cells::GridDrag::new(ui);
                 egui::Grid::new("mapped values")
-                    .spacing([2.0, 2.0])
+                    .spacing([0.0, 0.0])
                     .show(ui, |ui| {
-                        table::axis_cell(
-                            ui,
-                            table::axis_text("Y / X", false),
-                            false,
-                            row_header_width,
-                        );
+                        table::axis_cell(ui, "Y / X", false, row_header_width);
                         for (column, label) in x_labels.iter().enumerate() {
                             let active = axes.as_ref().is_some_and(|[x, _]| x.contains(&column));
-                            table::axis_cell(
-                                ui,
-                                table::axis_text(label, active),
-                                active,
-                                column_width,
-                            );
+                            table::axis_cell(ui, label, active, column_width);
                         }
                         ui.end_row();
                         for (row, label) in y_labels.iter().enumerate() {
                             let active = axes.as_ref().is_some_and(|[_, y]| y.contains(&row));
-                            table::axis_cell(
-                                ui,
-                                table::axis_text(label, active),
-                                active,
-                                row_header_width,
-                            );
-                            for column in 0..columns {
+                            table::axis_cell(ui, label, active, row_header_width);
+                            for (column, x_label) in x_labels.iter().enumerate() {
                                 let index = row * columns + column;
                                 let value = values[index];
-                                let fill =
-                                    if range.is_some_and(|range| range.contains(index, columns)) {
-                                        SELECTED_CELL
-                                    } else {
-                                        theme::heat(theme::normalize(value, min, max))
-                                    };
-                                let response = table::number_cell(ui, value, fill, column_width);
-                                if response.clicked() {
+                                let active =
+                                    range.is_some_and(|range| range.contains(index, columns));
+                                let fill = if active {
+                                    SELECTED_CELL
+                                } else {
+                                    theme::heat(theme::normalize(value, min, max))
+                                };
+                                let value_text = &values_text[index];
+                                let response = table::grid_value_cell(
+                                    ui,
+                                    value_text,
+                                    fill,
+                                    column_width,
+                                    25.0,
+                                )
+                                .on_hover_text(value.to_string());
+                                drag.track(index, &response);
+                                let current = index == selected;
+                                let activated = cells::grid_cell(
+                                    &response,
+                                    current,
+                                    active || current,
+                                    current && reveal_selected,
+                                    || format!("X {x_label}, Y {label}, {value_text} {unit}"),
+                                );
+                                table::paint_grid_focus(
+                                    ui.painter(),
+                                    &response,
+                                    current,
+                                    axes.as_ref().is_some_and(|[x, y]| {
+                                        x.contains(&column) || y.contains(&row)
+                                    }),
+                                );
+                                if activated {
                                     let extend = ui.input(|input| input.modifiers.shift);
                                     cursor.select(index, extend);
                                     if response.double_clicked() && !extend && writable {
@@ -331,7 +364,7 @@ impl MappedEditor {
                                         self.input = value.to_string();
                                         inspector::focus_value(
                                             ui,
-                                            egui::Id::new(INPUT_ID),
+                                            egui::Id::unique(INPUT_ID),
                                             &self.input,
                                         );
                                     }
@@ -340,9 +373,21 @@ impl MappedEditor {
                             ui.end_row();
                         }
                     });
+                if let Some(selection) = drag.finish(ui, *cursor) {
+                    selection.apply(cursor, false);
+                }
             });
+        ui.add_space(6.0);
+        table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
         Ok(())
     }
+}
+
+fn axis_coordinate(entry: &Entry, image: &Image, axis: usize, index: usize) -> String {
+    entry
+        .axis_value(image, axis, index)
+        .filter(|value| value.is_finite())
+        .map_or_else(|| format!("#{}", index + 1), format_table_value)
 }
 
 fn value_unit<'a>(entry: &'a Entry, calibration: &MapCalibration) -> &'a str {
@@ -383,15 +428,27 @@ mod tests {
     #[test]
     fn mapped_cells_have_equal_width_for_different_number_lengths() {
         let context = egui::Context::default();
-        let _ = context.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let widths = [0.0, 0.6015625, -0.0001, 65_535.0, -123_456.75]
-                        .map(|value| table::number_cell(ui, value, theme::BG, 64.0).rect.width());
-                    assert_eq!(widths, [64.0; 5]);
+        context
+            .run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let widths =
+                            [0.0, 0.6015625, -0.0001, 65_535.0, -123_456.75].map(|value| {
+                                table::grid_value_cell(
+                                    ui,
+                                    &format_table_value(value),
+                                    theme::BG,
+                                    64.0,
+                                    25.0,
+                                )
+                                .rect
+                                .width()
+                            });
+                        assert_eq!(widths, [64.0; 5]);
+                    });
                 });
-            });
-        });
+            })
+            .drop_without_applying_deltas();
     }
 
     #[test]
@@ -410,13 +467,14 @@ mod tests {
         let y = format_table_value(entry.axis_value(&image, 1, 0).unwrap());
         let mut editor = MappedEditor::default();
         let mut cursor = Cursor::default();
-        let output = context.run(egui::RawInput::default(), |ctx| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 editor
                     .show(ui, &mut image, entry, &mut cursor, false, None)
                     .unwrap();
             });
         });
+        output.textures_delta.clear();
         let position = |label: &str| {
             output
                 .shapes
@@ -436,5 +494,26 @@ mod tests {
         assert!((x.y - corner.y).abs() < 1.0);
         assert!((y.x - corner.x).abs() < 1.0);
         assert!(y.y > corner.y);
+        let cells: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.center().y == y.y
+                        && rect.rect.center().x > corner.x
+                        && rect.rect.height() == 23.0
+                        && rect.stroke == egui::Stroke::NONE =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cells.len(), entry.shape[0]);
+        assert!(
+            cells
+                .windows(2)
+                .all(|pair| { (pair[1].left() - pair[0].right() - 2.0).abs() < 0.1 })
+        );
     }
 }

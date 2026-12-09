@@ -27,6 +27,7 @@ impl Editor {
         let image = firmware::open(&path).map_err(|error| error.to_string())?;
         self.directories.opened_firmware(&path);
         self.image = image;
+        self.change_count_cache = None;
         self.passport.sync(&self.image);
         self.source = Some(path.clone());
         self.destination = None;
@@ -39,7 +40,7 @@ impl Editor {
             match read_links(link_path) {
                 Ok(links) => {
                     database.get_or_insert_with(|| link_path.clone());
-                    match self.apply_links(&links) {
+                    match self.apply_links(link_path, &links) {
                         Ok(true) => return Ok(()),
                         Ok(false) => {}
                         Err(error) => {
@@ -89,7 +90,7 @@ impl Editor {
     fn open_links(&mut self, path: PathBuf) -> Result<(), String> {
         let links = read_links(&path)?;
         self.links_path = Some(path.clone());
-        if !self.apply_links(&links)? {
+        if !self.apply_links(&path, &links)? {
             self.notice = Some(format!(
                 "{} · сигнатура текущего BIN отсутствует",
                 path.display()
@@ -98,11 +99,11 @@ impl Editor {
         Ok(())
     }
 
-    fn apply_links(&mut self, links: &LinkFile) -> Result<bool, String> {
+    fn apply_links(&mut self, link_path: &Path, links: &LinkFile) -> Result<bool, String> {
         let Some(name) = links.map_for(self.image.bytes()) else {
             return Ok(false);
         };
-        let path = resolve_map(&self.directories.maps, name)?;
+        let path = resolve_map(&self.directories.maps, link_path, name)?;
         self.load_map(&path, true)?;
         Ok(true)
     }
@@ -260,6 +261,11 @@ impl Editor {
                     context.request_repaint();
                 }
             }
+            FileAction::PickMap => {
+                if let Some(path) = links::pick_map(self.directories.map_picker_dir()) {
+                    self.open_map(&path)?;
+                }
+            }
             FileAction::EditDirectories => self.directories_dialog = true,
             FileAction::EditLinks => {
                 let directory = self
@@ -303,7 +309,7 @@ impl Editor {
         }
         if self.confirm.is_some() {
             let answer =
-                egui::Modal::new(egui::Id::new("discard unsaved changes")).show(context, |ui| {
+                egui::Modal::new(egui::Id::unique("discard unsaved changes")).show(context, |ui| {
                     ui.set_max_width(380.0);
                     ui.heading("Несохранённые изменения");
                     ui.label("При продолжении правки текущего BIN будут потеряны.");
@@ -331,7 +337,7 @@ impl Editor {
             }
         }
         if let Some(error) = &self.error {
-            let dialog = egui::Modal::new(egui::Id::new("editor error")).show(context, |ui| {
+            let dialog = egui::Modal::new(egui::Id::unique("editor error")).show(context, |ui| {
                 ui.set_max_width(400.0);
                 ui.colored_label(DANGER, error);
                 ui.button("Закрыть").clicked()
@@ -398,13 +404,20 @@ pub(super) fn pick_bin(directory: PathBuf) -> Option<PathBuf> {
         .pick_file()
 }
 
-pub(super) fn resolve_map(directory: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_map(
+    directory: &Path,
+    link_path: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
     let path = name.replace('\\', "/");
     let path = Path::new(&path);
-    resolve_case_insensitive(directory, path).ok_or_else(|| {
-        let expected = directory.join(path);
-        format!("Карта {} не найдена.", expected.display())
-    })
+    resolve_case_insensitive(directory, path)
+        .or_else(|| {
+            (!path.is_absolute() && directory != parent_dir(link_path))
+                .then(|| resolve_case_insensitive(parent_dir(link_path), path))
+                .flatten()
+        })
+        .ok_or_else(|| format!("Карта {} не найдена.", directory.join(path).display()))
 }
 
 fn resolve_case_insensitive(directory: &Path, name: &Path) -> Option<PathBuf> {
@@ -448,6 +461,30 @@ mod tests {
     const MAP_0923: &[u8] = include_bytes!("../../../../bins/J5v05l19_0923.j5");
 
     #[test]
+    fn relative_map_uses_configured_directory_then_the_lin_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let configured = root.join("configured");
+        let bundled = root.join("bundled");
+        std::fs::create_dir(&configured).unwrap();
+        std::fs::create_dir(&bundled).unwrap();
+        let lin = bundled.join("Ctp.lin");
+        let existing = bundled.join("sample.j5");
+        std::fs::write(&existing, MAP_0923).unwrap();
+
+        assert_eq!(
+            resolve_map(&configured, &lin, "sample.j5").unwrap(),
+            existing
+        );
+        let preferred = configured.join("sample.j5");
+        std::fs::write(&preferred, MAP_0923).unwrap();
+        assert_eq!(
+            resolve_map(&configured, &lin, "sample.j5").unwrap(),
+            preferred
+        );
+    }
+
+    #[test]
     fn opening_bin_resolves_the_adjacent_lin_by_signature() {
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("renamed.bin");
@@ -486,7 +523,8 @@ mod tests {
         editor.directories.maps = directory.path().to_owned();
         editor.image.set(Parameter::FanOn, 0, 42.0).unwrap();
         editor.request(FileAction::Load(links));
-        let _ = ctx.run(egui::RawInput::default(), |ctx| editor.handle_actions(ctx));
+        ctx.run_pass(egui::RawInput::default(), |ctx| editor.handle_actions(ctx))
+            .drop_without_applying_deltas();
         assert!(editor.confirm.is_none());
         assert!(editor.dirty());
         assert_eq!(editor.catalog_source, "custom.j5");
