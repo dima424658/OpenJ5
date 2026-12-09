@@ -5,6 +5,15 @@ use std::fmt;
 
 use thiserror::Error;
 
+const FILE_HEADER: usize = 0x16;
+const LEGACY_RECORD_HEADER: usize = 0x45;
+const CTM1_LENGTHS: [usize; 6] = [0, 0x1A8, 0x2DC, 0x5F, 0x1270, 0x279];
+const CTM3_LENGTHS: [usize; 6] = [0, 0x1AE, 0x2E2, 0x65, 0x1286, 0x28F];
+const CTM4_LENGTHS: [usize; 6] = [0, 0x18F, 0x2C2, 0x4A, 0x123E, 0x286];
+const PASSPORT_ID: [u8; 4] = [0x22, 0xFA, 0x49, 0xC9];
+const PASSPORT_ADDRESS_OFFSET: usize = 0x45;
+const PASSPORT_ADDRESS: i32 = -100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Folder,
@@ -18,6 +27,7 @@ pub enum Kind {
 pub enum Build {
     Ctp0738,
     Ctp0923,
+    OnlineTuner,
 }
 
 impl Build {
@@ -25,6 +35,7 @@ impl Build {
         match self {
             Self::Ctp0738 => "0738",
             Self::Ctp0923 => "0923",
+            Self::OnlineTuner => "J5 On-Line Tuner",
         }
     }
 }
@@ -37,8 +48,12 @@ impl fmt::Display for Build {
 
 #[derive(Debug, Error)]
 pub enum MapError {
-    #[error("Ожидалась карта CTM сборки 0738 или 0923.")]
+    #[error("Ожидалась карта CTP 0738, CTP 0923 или J5 On-Line Tuner.")]
     UnsupportedFormat,
+    #[error("Не удалось восстановить маску адресов CTM 03 из служебных записей.")]
+    UnsupportedAddressEncoding,
+    #[error("Служебные записи CTM 03 задают разные маски адресов.")]
+    ConflictingAddressEncoding,
     #[error("Некорректная запись карты по смещению 0x{offset:X}.")]
     InvalidRecord { offset: usize },
     #[error("В карте нет калибровок.")]
@@ -209,22 +224,39 @@ impl Catalog {
 }
 
 fn parse(data: &[u8]) -> Result<Catalog, MapError> {
-    let (build, mut offset, header, lengths) = match data.get(..6) {
-        Some(b"CTM\x03\x01\x00") => (Build::Ctp0738, 0x2EA, 0x45, [0, 0x1AE, 0x2E2, 0x65, 0x1286]),
-        Some(b"CTM\x04\x00\x00") => (Build::Ctp0923, 0x2E8, 0x4C, [0, 0x18F, 0x2C2, 0x4A, 0x123E]),
-        _ => return Err(MapError::UnsupportedFormat),
+    let (build, header, lengths, shift) = match data.get(..FILE_HEADER) {
+        Some(file_header) => match &file_header[..6] {
+            b"CTM\x01\x00\x00" => (Build::OnlineTuner, LEGACY_RECORD_HEADER, &CTM1_LENGTHS, 4),
+            b"CTM\x03\x01\x00" => (Build::Ctp0738, LEGACY_RECORD_HEADER, &CTM3_LENGTHS, 0),
+            b"CTM\x04\x00\x00" => (Build::Ctp0923, 0x4C, &CTM4_LENGTHS, 0),
+            _ => return Err(MapError::UnsupportedFormat),
+        },
+        None => return Err(MapError::UnsupportedFormat),
+    };
+    let records = read_records(data, header, lengths)?;
+    if records.is_empty() {
+        return Err(MapError::Empty);
+    }
+    let legacy = build != Build::Ctp0923;
+    let address_mask = if build == Build::Ctp0738 {
+        ctm3_address_mask(&records)?
+    } else {
+        0
     };
     let mut entries = Vec::new();
     let mut tree: Vec<(usize, String)> = Vec::new();
-    while offset < data.len() {
+    for Record {
+        offset,
+        depth,
+        kind_index,
+        header: record,
+        body,
+    } in records
+    {
         let error = || MapError::InvalidRecord { offset };
-        let start = offset + header;
-        let record = data.get(offset..start).ok_or_else(error)?;
-        let depth = usize::from(record[header - 4]);
-        let kind_index = usize::from(record[header - 3]);
-        let length = word(record, header - 2);
-        if !(1..=4).contains(&depth) || lengths.get(kind_index) != Some(&length) {
-            return Err(error());
+        tree.retain(|(level, _)| *level < depth);
+        if kind_index == 5 || (kind_index == 4 && map_note_mask(body) == Some(address_mask)) {
+            continue;
         }
         let kind = [
             Kind::Folder,
@@ -233,26 +265,17 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
             Kind::Scalar,
             Kind::Bitfield,
         ][kind_index];
-        let body = data.get(start..start + length).ok_or_else(error)?;
-        let name = if build == Build::Ctp0738 {
+        let name = if legacy {
             field(&record[..0x41]).ok_or_else(error)?
         } else {
             String::new()
         };
-        tree.retain(|(level, _)| *level < depth);
         if kind == Kind::Folder {
             tree.push((depth, name));
         } else {
             let id: [u8; 4] = body[..4].try_into().expect("record id");
-            let address = if build == Build::Ctp0738 || kind == Kind::Bitfield {
-                let mut raw = u32::from_le_bytes(body[4..8].try_into().expect("record address"));
-                if build == Build::Ctp0738 {
-                    raw ^= 0xD366019C;
-                }
-                Some(raw)
-            } else {
-                None
-            };
+            let address =
+                (legacy || kind == Kind::Bitfield).then(|| address_at(body, 4) ^ address_mask);
             let mut entry = Entry {
                 path: tree
                     .iter()
@@ -270,57 +293,148 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 offset,
                 axes: Vec::new(),
                 axis_labels: Vec::new(),
-                encoding: (build == Build::Ctp0738)
-                    .then(|| numeric_encoding(kind, body))
+                encoding: legacy
+                    .then(|| numeric_encoding(kind, body, shift))
                     .flatten(),
             };
-            let tag = |position| field(&body[position..position + 0x100]).ok_or_else(error);
-            match (build, kind) {
-                (Build::Ctp0738, Kind::Curve) => {
-                    entry.shape = vec![word(body, 0x152)];
-                    entry.axes = vec![axis_limits(body, 0x156)];
-                    entry.axis_labels = vec![field(&body[0x10..0x31]).ok_or_else(error)?];
-                    entry.units = field(&body[0x31..0x52]).ok_or_else(error)?;
+            let name_field =
+                |first, last| field(&body[first - shift..last - shift]).ok_or_else(error);
+            let tag = |position| name_field(position, position + 0x100);
+            let count = |position| word(body, position - shift);
+            let limits = |position| axis_limits(body, position - shift);
+            let axis = |position| {
+                axis_label(&body[position - shift..position + 0x21 - shift]).ok_or_else(error)
+            };
+            match kind {
+                Kind::Curve if legacy => {
+                    entry.shape = vec![count(0x152)];
+                    entry.axes = vec![limits(0x156)];
+                    entry.axis_labels = vec![axis(0x10)?];
+                    entry.units = name_field(0x31, 0x52)?;
                     entry.tags = vec![tag(0x52)?];
                 }
-                (Build::Ctp0923, Kind::Curve) => {
+                Kind::Curve => {
                     entry.shape = vec![word(body, 0x1E)];
                     entry.tags = vec![tag(0x8D)?];
                 }
-                (Build::Ctp0738, Kind::Table) => {
-                    entry.shape = vec![word(body, 0x273), word(body, 0x277)];
-                    entry.axes = vec![axis_limits(body, 0x279), axis_limits(body, 0x28A)];
-                    entry.axis_labels = vec![
-                        field(&body[0x10..0x31]).ok_or_else(error)?,
-                        field(&body[0x52..0x73]).ok_or_else(error)?,
-                    ];
-                    entry.units = field(&body[0x31..0x52]).ok_or_else(error)?;
+                Kind::Table if legacy => {
+                    entry.shape = vec![count(0x273), count(0x277)];
+                    entry.axes = vec![limits(0x279), limits(0x28A)];
+                    entry.axis_labels = vec![axis(0x10)?, axis(0x52)?];
+                    entry.units = name_field(0x31, 0x52)?;
                     entry.tags = vec![tag(0x73)?, tag(0x173)?];
                 }
-                (Build::Ctp0923, Kind::Table) => {
+                Kind::Table => {
                     entry.shape = vec![usize::from(body[0x1E]), usize::from(body[0x20])];
                     entry.tags = vec![tag(0xC0)?, tag(0x1C0)?];
                 }
-                (Build::Ctp0738, Kind::Scalar) => {
-                    entry.units = field(&body[0x10..0x21]).ok_or_else(error)?
+                Kind::Scalar if legacy => entry.units = name_field(0x10, 0x21)?,
+                Kind::Scalar => entry.units = name_field(0x38, 0x48)?,
+                Kind::Bitfield => {
+                    let width = if legacy { 0x41 } else { 0x40 };
+                    entry.flags =
+                        bitfield(body, 0x2C - shift, width, entry.address).ok_or_else(error)?;
                 }
-                (Build::Ctp0923, Kind::Scalar) => {
-                    entry.units = field(&body[0x38..0x48]).ok_or_else(error)?
-                }
-                (_, Kind::Bitfield) => {
-                    let width = if build == Build::Ctp0738 { 0x41 } else { 0x40 };
-                    entry.flags = bitfield(body, width, entry.address).ok_or_else(error)?;
-                }
-                _ => {}
+                Kind::Folder => unreachable!(),
             }
             entries.push(entry);
         }
-        offset = start + length;
     }
     if entries.is_empty() {
         return Err(MapError::Empty);
     }
     Ok(Catalog { entries, build })
+}
+
+struct Record<'a> {
+    offset: usize,
+    depth: usize,
+    kind_index: usize,
+    header: &'a [u8],
+    body: &'a [u8],
+}
+
+fn read_records<'a>(
+    data: &'a [u8],
+    header_size: usize,
+    lengths: &[usize],
+) -> Result<Vec<Record<'a>>, MapError> {
+    let mut offset = FILE_HEADER;
+    let mut depth = 1;
+    let mut records = Vec::new();
+    while offset < data.len() {
+        let error = || MapError::InvalidRecord { offset };
+        let start = offset + header_size;
+        let header = data.get(offset..start).ok_or_else(error)?;
+        let level = usize::from(header[header_size - 4]);
+        if level != 0 {
+            depth = level;
+        }
+        let kind_index = usize::from(header[header_size - 3]);
+        let length = word(header, header_size - 2);
+        if depth > 9 || lengths.get(kind_index) != Some(&length) {
+            return Err(error());
+        }
+        let end = start + length;
+        let body = data.get(start..end).ok_or_else(error)?;
+        records.push(Record {
+            offset,
+            depth,
+            kind_index,
+            header,
+            body,
+        });
+        offset = end;
+    }
+    Ok(records)
+}
+
+fn ctm3_address_mask(records: &[Record<'_>]) -> Result<u32, MapError> {
+    let mut mask = None;
+    for record in records {
+        let candidate = match record.kind_index {
+            4 => map_note_mask(record.body),
+            5 => passport_mask(record.body),
+            _ => None,
+        };
+        if let Some(candidate) = candidate {
+            if mask.is_some_and(|previous| previous != candidate) {
+                return Err(MapError::ConflictingAddressEncoding);
+            }
+            mask = Some(candidate);
+        }
+    }
+    mask.ok_or(MapError::UnsupportedAddressEncoding)
+}
+
+fn passport_mask(body: &[u8]) -> Option<u32> {
+    // CTP transforms only the first of the eight address fields in this record.
+    // The following fields identify the standard sequence of passport tokens.
+    let following = [-101_i32, -102, -103, -104, -105, -1, -1];
+    (body.starts_with(&PASSPORT_ID)
+        && body[PASSPORT_ADDRESS_OFFSET + 4..PASSPORT_ADDRESS_OFFSET + 32]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(following)
+            .all(|(stored, token)| *stored == token.to_le_bytes()))
+    .then(|| address_at(body, PASSPORT_ADDRESS_OFFSET) ^ PASSPORT_ADDRESS as u32)
+}
+
+fn map_note_mask(body: &[u8]) -> Option<u32> {
+    (body[..4] == [0; 4] && body[8..0x24] == [0; 0x1C]).then(|| address_at(body, 4))
+}
+
+fn address_at(body: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(body[offset..offset + 4].try_into().expect("CTM address"))
+}
+
+fn axis_label(bytes: &[u8]) -> Option<String> {
+    if usize::from(bytes[0]) >= bytes.len() {
+        // The reported length can exceed the inline slot. Adjacent fields have their own data.
+        return Some(WINDOWS_1251.decode(&bytes[1..]).0.into_owned());
+    }
+    field(bytes)
 }
 
 fn axis_limits(body: &[u8], offset: usize) -> Option<[f64; 2]> {
@@ -329,15 +443,31 @@ fn axis_limits(body: &[u8], offset: usize) -> Option<[f64; 2]> {
     (start.is_finite() && end.is_finite() && start < end).then_some([start, end])
 }
 
-fn numeric_encoding(kind: Kind, body: &[u8]) -> Option<Encoding> {
+fn numeric_encoding(kind: Kind, body: &[u8], shift: usize) -> Option<Encoding> {
     let (representation, mode, divisor, multiplier, zero) = match kind {
-        Kind::Scalar => (body[0x31], body[0x32], 0x33, 0x4B, 0x53),
-        Kind::Curve => (u8::from(body[0x17B] == 1), body[0x17B], 0x17C, 0x194, 0x19C),
-        Kind::Table => (u8::from(body[0x2AE] == 1), body[0x2AE], 0x2B0, 0x2C8, 0x2D0),
+        Kind::Scalar => (body[0x31 - shift], body[0x32 - shift], 0x33, 0x4B, 0x53),
+        Kind::Curve => (
+            u8::from(body[0x17B - shift] == 1),
+            body[0x17B - shift],
+            0x17C,
+            0x194,
+            0x19C,
+        ),
+        Kind::Table => (
+            u8::from(body[0x2AE - shift] == 1),
+            body[0x2AE - shift],
+            0x2B0,
+            0x2C8,
+            0x2D0,
+        ),
         _ => return None,
     };
-    if kind == Kind::Table && mode == 0 {
-        let mask = u8::try_from(word(body, 0x275)).ok()?;
+    let scaled_byte_table = kind == Kind::Table
+        && mode == 0
+        && body[0x2AF - shift] == 1
+        && word(body, 0x275 - shift) == 0xFFFF;
+    if kind == Kind::Table && mode == 0 && !scaled_byte_table {
+        let mask = u8::try_from(word(body, 0x275 - shift)).ok()?;
         if mask == 0 {
             return None;
         }
@@ -358,10 +488,17 @@ fn numeric_encoding(kind: Kind, body: &[u8]) -> Option<Encoding> {
         2 if kind == Kind::Scalar => Storage::U16Le,
         _ => return None,
     };
-    let floating = |i| f64::from_le_bytes(body[i..i + 8].try_into().expect("CTM coefficient"));
+    let floating = |i| {
+        f64::from_le_bytes(
+            body[i - shift..i + 8 - shift]
+                .try_into()
+                .expect("CTM coefficient"),
+        )
+    };
     let scale = floating(multiplier) / floating(divisor);
     let zero = floating(zero);
-    let physical = matches!((kind, mode), (_, 0xFF) | (Kind::Curve | Kind::Table, 1))
+    let physical = (scaled_byte_table
+        || matches!((kind, mode), (_, 0xFF) | (Kind::Curve | Kind::Table, 1)))
         && scale.is_finite()
         && scale != 0.0
         && zero.is_finite();
@@ -382,10 +519,15 @@ fn numeric_encoding(kind: Kind, body: &[u8]) -> Option<Encoding> {
     })
 }
 
-fn bitfield(body: &[u8], width: usize, first_address: Option<u32>) -> Option<Vec<Flag>> {
+fn bitfield(
+    body: &[u8],
+    labels: usize,
+    width: usize,
+    first_address: Option<u32>,
+) -> Option<Vec<Flag>> {
     const BANKS: usize = 8;
     let label = |slot| {
-        let start = 0x2C + slot * width;
+        let start = labels + slot * width;
         field(&body[start..start + width])
     };
     let mut flags = Vec::new();
@@ -431,5 +573,5 @@ fn field(bytes: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "tests/j5.rs"]
+#[path = "tests/ctm.rs"]
 mod tests;

@@ -19,9 +19,7 @@ pub const EEPROM_SIZE: usize = 512;
 pub enum FlashImageError {
     #[error(transparent)]
     Firmware(#[from] FirmwareError),
-    #[error(
-        "expected a supported J5V05J16, J5V05L19 or J5V05N35 image for 2112-1411020-41, got {0}"
-    )]
+    #[error("firmware {0} is not supported for programming 2112-1411020-41")]
     WrongProfile(String),
     #[error("{kind:?} checksum is {stored:#06x}, expected {calculated:#06x}")]
     Checksum {

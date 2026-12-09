@@ -4,7 +4,7 @@
 //! calculation, and CTM parsers. It can be used without a desktop environment.
 //!
 //! ```no_run
-//! use janvar_editor::{firmware::{Image, SaveMode}, j5::Catalog};
+//! use janvar_editor::{firmware::{Image, SaveMode}, ctm::Catalog};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let bytes = std::fs::read("original.bin")?;
@@ -17,8 +17,10 @@
 //! # }
 //! ```
 
+pub mod ctm;
 pub mod firmware;
-pub mod j5;
+#[doc(hidden)]
+pub use ctm as j5;
 
 pub mod lin;
 

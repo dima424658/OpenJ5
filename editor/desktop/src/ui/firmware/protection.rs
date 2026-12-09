@@ -46,9 +46,7 @@ impl Editor {
                     }
                 }
                 RomMode::Unknown => {
-                    ui.label(
-                        "Изменение доступно для известных последовательностей инструкций L19.",
-                    );
+                    ui.label("Редактор может менять только распознанные варианты защиты.");
                 }
                 RomMode::Unsupported => {
                     ui.label(format!("Текущий профиль · {}", image.software_id()));

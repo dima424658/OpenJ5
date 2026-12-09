@@ -11,8 +11,8 @@ use self::firmware::{directories, links, passport, programming};
 use self::navigation::{Navigation, Target};
 use self::style::{ACCENT, BG, MUTED, PANEL};
 use eframe::egui::{self, Key, Modifiers, RichText};
+use janvar_editor::ctm::{Catalog, Flag};
 use janvar_editor::firmware::{CalibrationKind, Image, PassportField};
-use janvar_editor::j5::{Catalog, Flag};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -231,7 +231,7 @@ impl Editor {
         let mut changes = Vec::new();
         let mut seen = BTreeSet::new();
         for (entry_index, entry) in self.catalog.entries().iter().enumerate() {
-            if entry.kind == janvar_editor::j5::Kind::Bitfield {
+            if entry.kind == janvar_editor::ctm::Kind::Bitfield {
                 continue;
             }
             let Ok(calibration) = entry.numeric(image) else {
@@ -481,8 +481,11 @@ impl Editor {
                     ui.end_row();
                     for field in self.changed_passport() {
                         open_passport |= ui.link(passport::title(field)).clicked();
-                        let (address, _) = field.slot(image.profile());
-                        ui.monospace(format!("0x{address:04X}"));
+                        if let Some((address, _)) = image.passport_slot(field) {
+                            ui.monospace(format!("0x{address:04X}"));
+                        } else {
+                            ui.label("—");
+                        }
                         ui.monospace(image.saved_passport(field).unwrap_or_default());
                         ui.colored_label(ACCENT, image.passport(field).unwrap_or_default());
                         ui.end_row();

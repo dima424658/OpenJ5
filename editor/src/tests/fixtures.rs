@@ -1,6 +1,6 @@
 use crate::{
+    ctm::Catalog,
     firmware::{Image, MapCalibration, Profile},
-    j5::Catalog,
 };
 
 pub(crate) const IGNITION: [u8; 4] = [0x32, 0x28, 0x79, 0x9F];

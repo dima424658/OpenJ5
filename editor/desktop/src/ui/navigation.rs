@@ -3,7 +3,7 @@ use super::style::{ACCENT, MUTED};
 use super::theme;
 use crate::ui::style;
 use eframe::egui::{self, RichText, Ui};
-use janvar_editor::j5::Catalog;
+use janvar_editor::ctm::Catalog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {

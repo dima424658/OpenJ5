@@ -6,8 +6,8 @@ use super::{inspector, scalar, table};
 use crate::ui::style::ACCENT;
 use eframe::egui::{self, Ui};
 use inspector::{CellDetails, ValueAction};
+use janvar_editor::ctm::Entry;
 use janvar_editor::firmware::{Image, MapCalibration, MappedError};
-use janvar_editor::j5::Entry;
 
 pub(in crate::ui) const INPUT_ID: &str = "mapped calibration value";
 

@@ -468,3 +468,97 @@ fn standard_ignition_axes_follow_the_map_variant() {
         }
     }
 }
+
+#[test]
+fn ctm3_selects_the_address_encoding_independently_of_record_order() {
+    let source = L19_MAPS[0].0;
+    let stock = Catalog::parse(source).unwrap();
+    let mut compact = source[..FILE_HEADER].to_vec();
+    let key: u32 = 0x1928_EA17;
+    compact[6..10].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+
+    let mut diagnostic = vec![0; LEGACY_RECORD_HEADER + CTM3_LENGTHS[5]];
+    diagnostic[0x41..0x45].copy_from_slice(&[0, 5, 0x8F, 0x02]);
+    compact.extend_from_slice(&diagnostic);
+
+    for id in [[0x23, 0x8E, 0x74, 0x26], IDLE, FAN_ON] {
+        let entry = &stock.entries()[stock.find(id).unwrap()];
+        let start = entry.offset;
+        let length = word(source, start + 0x43);
+        let mut record = source[start..start + LEGACY_RECORD_HEADER + length].to_vec();
+        let address = entry.address.unwrap() ^ key;
+        record[LEGACY_RECORD_HEADER + 4..LEGACY_RECORD_HEADER + 8]
+            .copy_from_slice(&address.to_le_bytes());
+        if id == IDLE {
+            record[0x41] = 9;
+            let axis = &mut record[LEGACY_RECORD_HEADER + 0x10..LEGACY_RECORD_HEADER + 0x31];
+            axis[0] = 40;
+            axis[1..].fill(b'A');
+        }
+        compact.extend_from_slice(&record);
+    }
+
+    let mut passport = source[FILE_HEADER..0x2EA].to_vec();
+    let address = LEGACY_RECORD_HEADER + PASSPORT_ADDRESS_OFFSET;
+    passport[address..address + 4].copy_from_slice(&(0xFFFF_FF9C ^ key).to_le_bytes());
+    assert!(matches!(
+        Catalog::parse(&compact),
+        Err(MapError::UnsupportedAddressEncoding)
+    ));
+    compact.extend_from_slice(&passport);
+
+    let map = Catalog::parse(&compact).unwrap();
+    assert_eq!(map.build(), Build::Ctp0738);
+    assert_eq!(map.entries().len(), 3);
+    assert_eq!(map.entries()[0].flags[0].address, 0x6051);
+    let idle = &map.entries()[map.find(IDLE).unwrap()];
+    assert_eq!(idle.address, Some(0x6F56));
+    assert_eq!(idle.axis_label(0), Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    let fan = &map.entries()[map.find(FAN_ON).unwrap()];
+    assert_eq!(fan.address, Some(0x60C8));
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    assert_eq!(fan.numeric(&image).unwrap().value(&image, 0), Some(101.0));
+
+    let mut note = vec![0; LEGACY_RECORD_HEADER + CTM3_LENGTHS[4]];
+    note[..5].copy_from_slice(b"\x04Note");
+    note[0x41..0x45].copy_from_slice(&[1, 4, 0x86, 0x12]);
+    note[LEGACY_RECORD_HEADER + 4..LEGACY_RECORD_HEADER + 8].copy_from_slice(&key.to_le_bytes());
+    let note_start = compact.len();
+    compact.extend_from_slice(&note);
+    assert_eq!(Catalog::parse(&compact).unwrap().entries().len(), 3);
+    compact[note_start + LEGACY_RECORD_HEADER + 4] ^= 1;
+    assert!(matches!(
+        Catalog::parse(&compact),
+        Err(MapError::ConflictingAddressEncoding)
+    ));
+    compact.pop();
+    assert!(matches!(
+        Catalog::parse(&compact),
+        Err(MapError::InvalidRecord { .. })
+    ));
+}
+
+#[test]
+fn ctm1_reads_the_direct_address_and_shifted_scalar_fields() {
+    let source = L19_MAPS[0].0;
+    let stock = Catalog::parse(source).unwrap();
+    let entry = &stock.entries()[stock.find(FAN_ON).unwrap()];
+    let mut map = source[..FILE_HEADER].to_vec();
+    map[..6].copy_from_slice(b"CTM\x01\x00\x00");
+    let start = entry.offset + LEGACY_RECORD_HEADER;
+    let mut record = source[entry.offset..start].to_vec();
+    record[0x43..0x45].copy_from_slice(&(CTM1_LENGTHS[3] as u16).to_le_bytes());
+    map.extend_from_slice(&record);
+    let body = &source[start..start + CTM3_LENGTHS[3]];
+    map.extend_from_slice(&body[..4]);
+    map.extend_from_slice(&entry.address.unwrap().to_le_bytes());
+    map.extend_from_slice(&body[12..body.len() - 2]);
+
+    let tuner = Catalog::parse(&map).unwrap();
+    assert_eq!(tuner.build(), Build::OnlineTuner);
+    let fan = &tuner.entries()[tuner.find(FAN_ON).unwrap()];
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    assert_eq!(fan.address, Some(0x60C8));
+    assert_eq!(fan.units, entry.units);
+    assert_eq!(fan.numeric(&image).unwrap().value(&image, 0), Some(101.0));
+}

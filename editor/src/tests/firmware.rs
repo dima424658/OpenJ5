@@ -378,10 +378,10 @@ fn out_of_bounds_reads_and_table_coordinates_are_rejected() {
 }
 
 #[test]
-fn passport_text_round_trips_in_known_slots_for_both_profiles() {
-    for (stock, date, software) in [
-        (SAMPLE.as_slice(), "08-05-2003", "J5V05L19"),
-        (I02, "27-03-2000", "J5V13I02"),
+fn passport_text_round_trips_in_the_kwp_reply_and_text_copy() {
+    for (stock, date, software, raw) in [
+        (SAMPLE.as_slice(), "08-05-2003", "J5V05L19", 0xC7A4),
+        (I02, "27-03-2000", "J5V13I02", 0xC427),
     ] {
         let mut image = Image::new(stock.to_vec()).unwrap();
         assert_eq!(image.passport(PassportField::ProgrammingDate), Some(date));
@@ -396,14 +396,17 @@ fn passport_text_round_trips_in_known_slots_for_both_profiles() {
         assert!(image.undo());
         assert!(!image.has_changes());
         assert!(image.redo());
-        let (address, width) = PassportField::EngineType.slot(image.profile());
+        let (address, width) = image.passport_slot(PassportField::EngineType).unwrap();
         let output = readback(&mut image);
-        assert_eq!(&output[address..address + width + 1], b"SAMARA         \0");
-        assert!(
-            calibration_changes(stock, &output)
-                .into_iter()
-                .all(|byte| (address..address + width).contains(&byte))
+        assert_eq!(&output[raw..raw + width + 1], b"SAMARA         \0");
+        assert_eq!(&output[address..address + width], b"SAMARA         ");
+        assert_eq!(
+            output[address + width],
+            sum(&output[address - 5..address + width]) as u8
         );
+        assert!(calibration_changes(stock, &output).into_iter().all(|byte| {
+            (raw..raw + width).contains(&byte) || (address..=address + width).contains(&byte)
+        }));
         assert_eq!(&output[0x6020..0x6028], software.as_bytes());
         let reopened = Image::new(output).unwrap();
         assert_eq!(reopened.passport(PassportField::EngineType), Some("SAMARA"));
@@ -414,16 +417,14 @@ fn passport_text_round_trips_in_known_slots_for_both_profiles() {
 fn supplier_passport_updates_both_copies_and_the_kwp_checksum() {
     use PassportField::{SupplierHardwareNumber, SupplierSoftwareNumber};
 
-    for (stock, software, hardware_reply) in [
-        (SAMPLE.as_slice(), "1411010-41", 0xC8D8),
-        (I02, "1411010-71", 0xC53B),
+    for (stock, software, hardware_reply, raw_base) in [
+        (SAMPLE.as_slice(), "1411010-41", 0xC8D8, 0xC77D),
+        (I02, "1411010-71", 0xC53B, 0xC400),
     ] {
         let mut image = Image::new(stock.to_vec()).unwrap();
-        let profile = image.profile();
         assert_eq!(image.passport(SupplierHardwareNumber), Some("NOTSUPPORT"));
         assert_eq!(image.passport(SupplierSoftwareNumber), Some(software));
-        let (raw_software, _) = SupplierSoftwareNumber.slot(profile);
-        let duplicate = raw_software + 0x2F;
+        let duplicate = raw_base + 0x4B;
 
         image
             .set_passport(SupplierHardwareNumber, "HW-123")
@@ -436,11 +437,22 @@ fn supplier_passport_updates_both_copies_and_the_kwp_checksum() {
         assert!(image.redo());
         let output = readback(&mut image);
 
-        for (field, start, value) in [
-            (SupplierHardwareNumber, hardware_reply, b"HW-123    "),
-            (SupplierSoftwareNumber, hardware_reply + 17, b"SW-123    "),
+        for (field, raw, start, value) in [
+            (
+                SupplierHardwareNumber,
+                raw_base + 0x11,
+                hardware_reply,
+                b"HW-123    ",
+            ),
+            (
+                SupplierSoftwareNumber,
+                raw_base + 0x1C,
+                hardware_reply + 17,
+                b"SW-123    ",
+            ),
         ] {
-            let (raw, width) = field.slot(profile);
+            let (address, width) = image.passport_slot(field).unwrap();
+            assert_eq!(address, start + 5);
             let checksum = start + 5 + width;
             assert_eq!(&output[raw..raw + width], value);
             assert_eq!(output[raw + width], 0);
@@ -466,9 +478,9 @@ fn passport_rejects_invalid_text_and_malformed_slots() {
         );
     }
     assert!(!image.has_changes());
-    let (address, width) = PassportField::EngineType.slot(image.profile());
+    let (address, width) = image.passport_slot(PassportField::EngineType).unwrap();
     let mut malformed = SAMPLE.to_vec();
-    malformed[address + width] = b'J';
+    malformed[address + width] ^= 1;
     let mut image = Image::new(malformed).unwrap();
     assert_eq!(image.passport(PassportField::EngineType), None);
     assert!(
@@ -476,6 +488,38 @@ fn passport_rejects_invalid_text_and_malformed_slots() {
             .set_passport(PassportField::EngineType, "SAMARA")
             .is_err()
     );
+}
+
+#[test]
+fn passport_resolves_relocated_replies_without_a_known_profile() {
+    let mut bytes = SAMPLE.to_vec();
+    let replies = 0xC8C1..0xC931;
+    bytes.copy_within(replies.clone(), 0xA000);
+    bytes[replies].fill(0);
+    bytes[0x6020..0x6028].copy_from_slice(b"J5CUSTOM");
+    let mut image = Image::new(bytes).unwrap();
+    assert_eq!(image.profile(), Profile::Other);
+    assert_eq!(
+        image.passport_slot(PassportField::HardwareNumber),
+        Some((0xA005, 16))
+    );
+    assert_eq!(
+        image.passport(PassportField::HardwareNumber),
+        Some("2112 -1411020-41")
+    );
+    assert_eq!(
+        image.passport(PassportField::ProgrammingDate),
+        Some("08-05-2003")
+    );
+    assert_eq!(
+        image.passport(PassportField::SoftwareIdentifier),
+        Some("J5V05L19")
+    );
+    assert!(matches!(
+        image.set_passport(PassportField::HardwareNumber, "2112"),
+        Err(FirmwareError::ReadOnly)
+    ));
+    assert!(!image.has_changes());
 }
 
 #[test]

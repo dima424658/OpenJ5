@@ -27,7 +27,7 @@ pub enum FirmwareError {
     UnsupportedProfile,
     #[error("Смещения в BIN отличаются от известных для этого профиля.")]
     InvalidLayout,
-    #[error("В BIN L19 не найдены известные ссылки на контрольные суммы калибровок.")]
+    #[error("Не удалось подтвердить схему контрольных сумм BIN.")]
     InvalidChecksumLayout,
     #[error("Ячейка {index} находится за пределами калибровки из {count} значений.")]
     InvalidIndex { index: usize, count: usize },
@@ -35,7 +35,7 @@ pub enum FirmwareError {
     ReadOnly,
     #[error("Введите конечное число.")]
     NonFinite,
-    #[error("В BIN не распознана схема защиты калибровок L19.")]
+    #[error("В BIN не распознана поддерживаемая схема защиты калибровок.")]
     UnknownRomControl,
     #[error("Поле паспорта принимает до {width} печатных символов ASCII.")]
     InvalidPassportText { width: usize },
@@ -80,50 +80,28 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::L19 => "J5V05L19",
-            Self::I02 => "J5V13I02",
-            Self::G26 => "J5V07G26",
-            Self::Other => "Январь 5.1",
-        }
-    }
-
-    pub fn hardware(self) -> &'static str {
-        match self {
-            Self::L19 => "2112-1411020-41",
-            Self::I02 => "2111-1411020-71",
-            Self::G26 => "2112-1411020-71",
-            Self::Other => "Январь 5.1",
-        }
-    }
-
     pub fn detect(bytes: &[u8]) -> Result<Self, FirmwareError> {
         if bytes.len() != IMAGE_SIZE {
             return Err(FirmwareError::InvalidSize {
                 actual: bytes.len(),
             });
         }
-        let profile = match &bytes[0x6020..0x6028] {
-            b"J5V05L19" if bytes.starts_with(b"\x02\x20\x4D\x02\x07\x8C") => Self::L19,
-            b"J5V13I02" if bytes.starts_with(b"\x02\x10\x2F\x02\x07\x45") => Self::I02,
-            b"J5V07G26" if bytes.starts_with(b"\x02\x13\x52\x02\x07\x45") => Self::G26,
-            b"J5V05L19" | b"J5V13I02" | b"J5V07G26" => return Err(FirmwareError::InvalidLayout),
+        let (profile, entry_vectors, ignition_call) = match &bytes[0x6020..0x6028] {
+            b"J5V05L19" => (Self::L19, b"\x02\x20\x4D\x02\x07\x8C", 0x3F95),
+            b"J5V13I02" => (Self::I02, b"\x02\x10\x2F\x02\x07\x45", 0x2657),
+            b"J5V07G26" => (Self::G26, b"\x02\x13\x52\x02\x07\x45", 0x2AA5),
             id if &bytes[0x600A..0x600E] == b"J5.1"
                 && id.starts_with(b"J5")
-                && id.iter().all(u8::is_ascii_alphanumeric) =>
+                && id
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') =>
             {
                 return Ok(Self::Other);
             }
             _ => return Err(FirmwareError::UnsupportedProfile),
         };
-        let ignition_call = match profile {
-            Self::L19 => 0x3F95,
-            Self::I02 => 0x2657,
-            Self::G26 => 0x2AA5,
-            Self::Other => unreachable!("generic profile returns above"),
-        };
-        if &bytes[0x600A..0x600E] != b"J5.1"
+        if !bytes.starts_with(entry_vectors)
+            || &bytes[0x600A..0x600E] != b"J5.1"
             || &bytes[ignition_call..ignition_call + 3] != b"\x90\x6A\xC8"
         {
             return Err(FirmwareError::InvalidLayout);
@@ -177,6 +155,7 @@ enum Edit {
 
 pub struct Image {
     profile: Profile,
+    passport_layout: passport::PassportLayout,
     data: Vec<u8>,
     saved: Vec<u8>,
     checksums: Vec<Checksum>,
@@ -190,6 +169,7 @@ impl Image {
         let profile = Profile::detect(&data)?;
         Ok(Self {
             profile,
+            passport_layout: passport::PassportLayout::detect(&data),
             checksums: checksums(profile, &data),
             saved: data.clone(),
             data,

@@ -34,6 +34,11 @@ impl Passport {
                             }
                             let label = ui.label(title);
                             if let Some(current) = image.passport(field) {
+                                if !image.can_edit_map() {
+                                    ui.monospace(current);
+                                    ui.end_row();
+                                    continue;
+                                }
                                 let response = ui
                                     .add(
                                         egui::TextEdit::singleline(input)

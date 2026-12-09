@@ -1,5 +1,5 @@
+use janvar_editor::ctm::{Entry, Kind};
 use janvar_editor::firmware::{ChecksumKind, RomMode};
-use janvar_editor::j5::{Entry, Kind};
 use std::borrow::Cow;
 
 pub fn format_table_value(value: f64) -> String {
@@ -52,8 +52,8 @@ pub fn rom_title(mode: RomMode) -> &'static str {
     match mode {
         RomMode::Stock => "Штатный",
         RomMode::CtpDisabled => "Отключён через CTP",
-        RomMode::VendorDisabled => "Вариант L19a",
+        RomMode::VendorDisabled => "Вариант поставщика",
         RomMode::Unknown => "Неизвестная модификация",
-        RomMode::Unsupported => "Доступно для L19",
+        RomMode::Unsupported => "Изменение защиты недоступно",
     }
 }

@@ -339,11 +339,7 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
 
     let output = frame(&mut editor, &ctx, Vec::new());
     let status = text_position(&output, "Суммы сходятся").unwrap();
-    for label in [
-        "BIN · opened.bin",
-        "Карта · J5V05L19_738.j5",
-        "CTP 3.21.0738",
-    ] {
+    for label in ["BIN · opened.bin", "Карта · J5V05L19_738.j5", "CTM 03"] {
         let position = text_position(&output, label).unwrap();
         assert!(position.y > 850.0);
     }

@@ -3,8 +3,8 @@ use crate::ui::style::{self, DANGER};
 use crate::ui::theme;
 use crate::ui::{Editor, FileAction};
 use eframe::egui;
+use janvar_editor::ctm::{Build, Catalog};
 use janvar_editor::firmware::{self, Profile, SaveMode};
-use janvar_editor::j5::{Build, Catalog};
 use janvar_editor::lin::{LinkFile, j5_signature};
 use std::path::{Component, Path, PathBuf};
 
@@ -34,14 +34,33 @@ impl Editor {
         self.destination = None;
         self.reference_0738 = None;
         let links = self.links_path.clone();
-        let adjacent_lin = resolve_case_insensitive(parent_dir(&path), Path::new("Ctp.lin"));
+        let bin_dir = parent_dir(&path);
+        let package_dir = bin_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| name.eq_ignore_ascii_case("bin"))
+            .and_then(|_| bin_dir.parent())
+            .map(|parent| {
+                if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                }
+            });
+        let adjacent_links = std::iter::once(bin_dir)
+            .chain(package_dir)
+            .flat_map(|directory| {
+                ["Ctp.lin", "j5tuner.lin"]
+                    .into_iter()
+                    .filter_map(move |name| resolve_case_insensitive(directory, Path::new(name)))
+            });
         let mut link_error = None;
         let mut database = None;
-        for link_path in links.iter().chain(adjacent_lin.iter()) {
-            match read_links(link_path) {
+        for link_path in links.iter().cloned().chain(adjacent_links.clone()) {
+            match read_links(&link_path) {
                 Ok(links) => {
                     database.get_or_insert_with(|| link_path.clone());
-                    match self.apply_links(link_path, &links) {
+                    match self.apply_links(&link_path, &links) {
                         Ok(true) => {
                             self.view = super::super::View::Passport;
                             return Ok(());
@@ -88,7 +107,7 @@ impl Editor {
         {
             let path = database
                 .or(links)
-                .or(adjacent_lin)
+                .or_else(|| adjacent_links.into_iter().next())
                 .unwrap_or_else(|| parent_dir(&path).join("Ctp.lin"));
             self.links_dialog = Some(links::Dialog::pick(path, signature, link_error));
         }
@@ -133,7 +152,14 @@ impl Editor {
         let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
         let mut catalog = parse()?;
         let bundled = bundled_reference(image.profile()).map(|(catalog, _)| catalog);
-        if bundled.is_none() && !linked && !matches_software(path, image.software_id()) {
+        if bundled.is_none()
+            && !linked
+            && !matches_software(
+                path,
+                image.software_id(),
+                catalog.build() == Build::OnlineTuner,
+            )
+        {
             return Err(format!(
                 "Имя карты должно соответствовать идентификатору ПО {}.",
                 image.software_id()
@@ -142,7 +168,7 @@ impl Editor {
 
         let mut incomplete = false;
         match catalog.build() {
-            Build::Ctp0738 => {
+            Build::OnlineTuner | Build::Ctp0738 => {
                 if let Some(reference) = &bundled
                     && !linked
                 {
@@ -150,30 +176,30 @@ impl Editor {
                         .with_reference(reference)
                         .map_err(|error| error.to_string())?;
                 }
-                if bundled.is_none() || linked {
+                if catalog.build() == Build::Ctp0738 && (bundled.is_none() || linked) {
                     self.reference_0738 = Some(parse()?);
                 }
             }
             Build::Ctp0923 => {
-                let adjacent = if linked && self.reference_0738.is_none() && bundled.is_none() {
+                let adjacent = if self.reference_0738.is_none() && bundled.is_none() {
                     let software = image.software_id();
-                    self.source
-                        .as_deref()
-                        .and_then(|bin| adjacent_reference(parent_dir(bin), software))
-                        .or_else(|| adjacent_reference(parent_dir(path), software))
+                    adjacent_reference(parent_dir(path), software)
+                        .or_else(|| {
+                            self.source
+                                .as_deref()
+                                .and_then(|bin| adjacent_reference(parent_dir(bin), software))
+                        })
                         .and_then(|map| std::fs::read(map).ok())
                         .and_then(|bytes| Catalog::parse(&bytes).ok())
                 } else {
                     None
                 };
                 let reference = if linked {
-                    self.reference_0738
-                        .as_ref()
-                        .or(bundled.as_ref())
-                        .or(adjacent.as_ref())
+                    self.reference_0738.as_ref().or(bundled.as_ref())
                 } else {
                     bundled.as_ref().or(self.reference_0738.as_ref())
-                };
+                }
+                .or(adjacent.as_ref());
                 if let Some(reference) = reference {
                     catalog = match catalog.with_reference(reference) {
                         Ok(catalog) => catalog,
@@ -376,12 +402,25 @@ fn with_extension(mut path: PathBuf) -> PathBuf {
     path
 }
 
-fn matches_software(path: &Path, software: &str) -> bool {
+fn matches_software(path: &Path, software: &str, tuner: bool) -> bool {
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
-    let prefix = stem.split(['_', ' ']).next().unwrap_or_default();
-    prefix.eq_ignore_ascii_case(software)
+    let mut name = stem.bytes();
+    let matches_prefix = software
+        .bytes()
+        .filter(|&byte| byte != b'_')
+        .all(|expected| {
+            name.find(|&byte| byte != b'_')
+                .is_some_and(|byte| byte.eq_ignore_ascii_case(&expected))
+        });
+    let suffix = name.next();
+    let suffix = if tuner && matches!(suffix, Some(b'i' | b'I')) {
+        name.next()
+    } else {
+        suffix
+    };
+    matches_prefix && matches!(suffix, None | Some(b'_' | b' '))
 }
 
 fn is_lin(path: &Path) -> bool {
@@ -406,7 +445,7 @@ fn adjacent_reference(directory: &Path, software: &str) -> Option<PathBuf> {
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| links::is_map(path) && matches_software(path, software))
+        .filter(|path| links::is_map(path) && matches_software(path, software, false))
         .filter(|path| std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"CTM\x03\x01\x00")))
         .min_by_key(|path| {
             let exact = path

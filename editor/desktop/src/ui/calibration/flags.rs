@@ -1,8 +1,8 @@
 use crate::ui::style::{self, ACCENT};
 use crate::ui::theme;
 use eframe::egui::{self, RichText, Ui};
+use janvar_editor::ctm::Flag;
 use janvar_editor::firmware::Image;
-use janvar_editor::j5::Flag;
 
 pub fn show(ui: &mut Ui, image: &mut Image, flags: &[Flag]) -> Result<(), String> {
     ui.label(theme::caption(
