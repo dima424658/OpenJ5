@@ -1,13 +1,13 @@
 """Rebuild the static PE input used by REA for this CombiLoader build."""
 
 import argparse
+import struct
 from hashlib import sha256
 from pathlib import Path
-import struct
 
 import pefile
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
-from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EDI, UC_X86_REG_EIP
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc
+from unicorn.x86_const import UC_X86_REG_EDI, UC_X86_REG_EIP, UC_X86_REG_ESP
 
 # The entry, stop address, sections and import-table offsets are specific
 # to the executable identified by this digest.

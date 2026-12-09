@@ -2,9 +2,8 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 ROM_SIZE = 0x10000
 STOCK_SHA256 = "15530e9459a23cf6a091d75547456f437136e2a7dff7c8a175aa83da2d2af8fb"

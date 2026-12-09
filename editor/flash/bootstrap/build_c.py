@@ -1,11 +1,11 @@
 """Build the C509-L loader as Intel HEX and optionally package its serial bootstrap frames."""
 
 import argparse
+import re
 from functools import reduce
 from hashlib import sha256
 from operator import xor
 from pathlib import Path
-import re
 from shutil import copyfile
 from subprocess import CalledProcessError, run
 from tempfile import TemporaryDirectory
@@ -61,7 +61,7 @@ def check_link_map(path: Path) -> None:
             r"\b([0-9A-Fa-f]{8})\s+([sl]_\w+)\b", link_map
         )
     }
-    entry = re.search(r"^C:\s+([0-9A-Fa-f]{8})\s+_bootstrap_entry\b", link_map, re.M)
+    entry = re.search(r"^C:\s+([0-9A-Fa-f]{8})\s+_bootstrap_entry\b", link_map, re.MULTILINE)
     if not entry or int(entry[1], 16) != LOAD_ADDRESS:
         raise ValueError("bootstrap_entry must be at 0xF400")
     if entries["s_CSEG"] != LOAD_ADDRESS or entries["s_BSEG"] != BIT_BASE:
