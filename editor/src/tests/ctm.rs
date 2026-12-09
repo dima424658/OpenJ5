@@ -1,5 +1,4 @@
 use super::*;
-use crate::firmware::Profile;
 use crate::test_fixtures::{AIR_CHARGE, FAN_OFF, FAN_ON, IDLE, IGNITION};
 
 const L19_MAPS: &[(&[u8], Build)] = &[
@@ -39,25 +38,18 @@ const I02_MAPS: &[(&[u8], Build)] = &[
     ),
 ];
 
-fn matched(bytes: &[u8], profile: Profile) -> Result<Catalog, MapError> {
-    let fixture = match profile {
-        Profile::L19 => L19_MAPS[0].0,
-        Profile::I02 => I02_MAPS[0].0,
-        _ => unreachable!("unsupported fixture"),
-    };
-    let reference = Catalog::parse(fixture).unwrap();
+fn matched(bytes: &[u8], fixtures: &[(&[u8], Build)]) -> Result<Catalog, MapError> {
+    let reference = Catalog::parse(fixtures[0].0).unwrap();
     Catalog::parse(bytes)?.with_reference(&reference)
 }
 
 #[test]
 fn identifies_build_and_record_layout_in_all_eight_files() {
-    for (profile, fixtures, count) in [(Profile::L19, L19_MAPS, 317), (Profile::I02, I02_MAPS, 255)]
-    {
+    for (fixtures, count) in [(L19_MAPS, 317), (I02_MAPS, 255)] {
         for (index, &(bytes, build)) in fixtures.iter().enumerate() {
-            let map = matched(bytes, profile).unwrap();
+            let map = matched(bytes, fixtures).unwrap();
             assert_eq!(map.build(), build);
-            let expected =
-                count + usize::from(profile == Profile::L19 && build == Build::Ctp0923) * 2;
+            let expected = count + usize::from(fixtures == L19_MAPS && build == Build::Ctp0923) * 2;
             assert_eq!(map.entries.len(), expected);
             for id in [IGNITION, IDLE, FAN_ON, FAN_OFF, AIR_CHARGE] {
                 let entry = &map.entries[map.find(id).unwrap()];
@@ -85,8 +77,25 @@ fn build_comes_from_ctm_header_even_if_filename_misleads() {
 }
 
 #[test]
+fn reads_0923_axes_and_units_without_a_reference_map() {
+    let map = Catalog::parse(L19_MAPS[2].0).unwrap();
+    let idle = &map.entries()[map.find(IDLE).unwrap()];
+    assert_eq!(idle.axis_label(0), Some("Температура, град.С"));
+    assert_eq!(idle.units, "Обороты, об/мин");
+    assert_eq!(idle.axes, [Some([-40.0, 150.0])]);
+
+    let ignition = &map.entries()[map.find(IGNITION).unwrap()];
+    assert_eq!(ignition.axis_label(0), Some("Обороты коленвала, об/мин"));
+    assert_eq!(
+        ignition.axis_label(1),
+        Some("Цикловое наполнение,\nмг/цикл")
+    );
+    assert_eq!(ignition.units, "УОЗ, гр.п.к.в.");
+}
+
+#[test]
 fn leaves_unmatched_0923_fields_unresolved() {
-    let map = matched(L19_MAPS[2].0, Profile::L19).unwrap();
+    let map = matched(L19_MAPS[2].0, L19_MAPS).unwrap();
     let entry = map
         .entries
         .iter()
@@ -101,10 +110,10 @@ fn leaves_unmatched_0923_fields_unresolved() {
 #[test]
 fn refuses_cross_family_maps_in_both_directions() {
     for &(bytes, _) in L19_MAPS {
-        assert!(matched(bytes, Profile::I02).is_err());
+        assert!(matched(bytes, I02_MAPS).is_err());
     }
     for &(bytes, _) in I02_MAPS {
-        assert!(matched(bytes, Profile::L19).is_err());
+        assert!(matched(bytes, L19_MAPS).is_err());
     }
 }
 
@@ -132,7 +141,7 @@ fn refuses_write_access_when_0738_address_differs() {
         .offset;
     map[offset + 0x45 + 4] ^= 1;
     assert!(matches!(
-        matched(&map, Profile::L19),
+        matched(&map, L19_MAPS),
         Err(MapError::IncompatibleMap)
     ));
 }
@@ -191,7 +200,7 @@ fn mapped_calibrations_read_write_and_round_trip_with_each_build() {
     use crate::firmware::{Image, MappedError};
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     for &(data, _) in L19_MAPS {
-        let catalog = matched(data, Profile::L19).unwrap();
+        let catalog = matched(data, L19_MAPS).unwrap();
         let mut image = Image::new(stock.to_vec()).unwrap();
         let lookup = |name: &str| {
             catalog
@@ -218,7 +227,13 @@ fn mapped_calibrations_read_write_and_round_trip_with_each_build() {
         idle.set(&mut image, 24, 910.0).unwrap();
         assert_eq!(image.bytes()[0x6F56 + 24], 91);
         let reopened = Image::new(image.to_bin()).unwrap();
-        assert!(reopened.checksums().iter().all(|sum| sum.valid()));
+        assert!(
+            reopened
+                .checksums()
+                .iter()
+                .filter(|sum| sum.kind.updated_on_save())
+                .all(|sum| sum.valid())
+        );
 
         let mut missing = 0;
         for entry in catalog
@@ -245,7 +260,7 @@ fn mapped_calibrations_read_write_and_round_trip_with_each_build() {
 #[test]
 fn packed_tables_preserve_other_fields_in_the_same_byte() {
     use crate::firmware::Image;
-    let catalog = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     let mut image = Image::new(stock.to_vec()).unwrap();
     let find = |title| {
@@ -274,7 +289,7 @@ fn packed_tables_preserve_other_fields_in_the_same_byte() {
 #[test]
 fn special_address_resolution_uses_bin_content_for_every_entry() {
     use crate::firmware::{Image, MappedError};
-    let catalog = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     let absent = Image::new(stock.to_vec()).unwrap();
     let mut data = stock.to_vec();
@@ -305,7 +320,7 @@ fn missing_addresses_are_reported_independently_of_the_entry_title() {
     use crate::firmware::{Image, MappedError};
     let stock = include_bytes!("../../../bins/J5v13i02.bin");
     let image = Image::new(stock.to_vec()).unwrap();
-    let mut map = matched(I02_MAPS[0].0, Profile::I02).unwrap();
+    let mut map = matched(I02_MAPS[0].0, I02_MAPS).unwrap();
     let entry = map
         .entries
         .iter_mut()
@@ -338,7 +353,7 @@ fn l19_startup_fuel_curves_match_ctp_graphs() {
         ),
     ];
     for &(bytes, _) in L19_MAPS {
-        let catalog = matched(bytes, Profile::L19).unwrap();
+        let catalog = matched(bytes, L19_MAPS).unwrap();
         for (id, expected, step) in samples {
             let entry = catalog
                 .entries()
@@ -370,7 +385,7 @@ fn warmup_ignition_curve_pairs_temperature_with_signed_correction() {
     use crate::firmware::Image;
 
     let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let catalog = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
     let entry = catalog
         .entries()
         .iter()
@@ -394,7 +409,7 @@ fn mapped_edits_round_and_clamp_before_writing() {
     use crate::firmware::Image;
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let map = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let map = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
     let ignition = &map.entries()[map.find(IGNITION).unwrap()];
     let ignition = ignition.numeric(&image).unwrap();
     for (input, expected) in [(-25.3, -25.5), (99.2, 63.5), (-90.7, -64.0)] {
@@ -416,7 +431,7 @@ fn mapped_table_batch_updates_all_cells_as_one_edit() {
     use crate::firmware::{Batch, Image};
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let map = matched(L19_MAPS[0].0, Profile::L19).unwrap();
+    let map = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
     let table = map.entries()[map.find(IGNITION).unwrap()]
         .numeric(&image)
         .unwrap();
@@ -438,21 +453,19 @@ fn mapped_table_batch_updates_all_cells_as_one_edit() {
 
 #[test]
 fn standard_ignition_axes_follow_the_map_variant() {
-    for (profile, fixtures, bytes) in [
+    for (fixtures, bytes) in [
         (
-            Profile::L19,
             L19_MAPS,
             include_bytes!("../../../bins/J5v05l19.bin").as_slice(),
         ),
         (
-            Profile::I02,
             I02_MAPS,
             include_bytes!("../../../bins/J5v13i02.bin").as_slice(),
         ),
     ] {
         let image = Image::new(bytes.to_vec()).unwrap();
         for (index, &(bytes, _)) in fixtures.iter().enumerate() {
-            let map = matched(bytes, profile).unwrap();
+            let map = matched(bytes, fixtures).unwrap();
             let entry = &map.entries()[map.find(IGNITION).unwrap()];
             let rpm_scale = if index % 2 == 0 { 1.0 } else { 4.0 / 3.0 };
             for column in 0..entry.shape[0] {

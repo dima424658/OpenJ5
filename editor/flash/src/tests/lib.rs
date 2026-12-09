@@ -24,7 +24,7 @@ fn validates_the_stock_l19_image_and_detects_readback_errors() {
     ));
     assert!(matches!(
         WriteImage::new(I02.to_vec()),
-        Err(FlashImageError::WrongProfile(id)) if id == "J5V13I02"
+        Err(FlashImageError::UnsupportedImage(id)) if id == "J5V13I02"
     ));
 }
 

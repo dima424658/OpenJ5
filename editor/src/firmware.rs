@@ -24,11 +24,7 @@ pub enum FirmwareError {
     #[error("Ожидался BIN размером 65 536 байт. Получено {actual} байт.")]
     InvalidSize { actual: usize },
     #[error("Ожидался образ Январь 5.1 с идентификатором ПО.")]
-    UnsupportedProfile,
-    #[error("Смещения в BIN отличаются от известных для этого профиля.")]
-    InvalidLayout,
-    #[error("Не удалось подтвердить схему контрольных сумм BIN.")]
-    InvalidChecksumLayout,
+    UnsupportedImage,
     #[error("Ячейка {index} находится за пределами калибровки из {count} значений.")]
     InvalidIndex { index: usize, count: usize },
     #[error("Эта калибровка доступна для чтения.")]
@@ -72,56 +68,6 @@ impl SaveMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
-    L19,
-    I02,
-    G26,
-    Other,
-}
-
-impl Profile {
-    pub fn detect(bytes: &[u8]) -> Result<Self, FirmwareError> {
-        if bytes.len() != IMAGE_SIZE {
-            return Err(FirmwareError::InvalidSize {
-                actual: bytes.len(),
-            });
-        }
-        let (profile, entry_vectors, ignition_call) = match &bytes[0x6020..0x6028] {
-            b"J5V05L19" => (Self::L19, b"\x02\x20\x4D\x02\x07\x8C", 0x3F95),
-            b"J5V13I02" => (Self::I02, b"\x02\x10\x2F\x02\x07\x45", 0x2657),
-            b"J5V07G26" => (Self::G26, b"\x02\x13\x52\x02\x07\x45", 0x2AA5),
-            id if &bytes[0x600A..0x600E] == b"J5.1"
-                && id.starts_with(b"J5")
-                && id
-                    .iter()
-                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') =>
-            {
-                return Ok(Self::Other);
-            }
-            _ => return Err(FirmwareError::UnsupportedProfile),
-        };
-        if !bytes.starts_with(entry_vectors)
-            || &bytes[0x600A..0x600E] != b"J5.1"
-            || &bytes[ignition_call..ignition_call + 3] != b"\x90\x6A\xC8"
-        {
-            return Err(FirmwareError::InvalidLayout);
-        }
-        if profile == Self::G26
-            && (&bytes[0xE3F0..0xE3FA] != b"\xEB\x90\xFF\xFE\xE4\x93\xC3\x98\xF8\xA3")
-        {
-            return Err(FirmwareError::InvalidChecksumLayout);
-        }
-        if profile == Self::L19
-            && (&bytes[0x5317..0x531C] != b"\x90\x5A\x23\xE4\x93"
-                || &bytes[0x5398..0x539D] != b"\x90\xB6\xFD\xE4\x93")
-        {
-            return Err(FirmwareError::InvalidChecksumLayout);
-        }
-        Ok(profile)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChecksumKind {
     Flash,
     FlashComplement,
@@ -136,6 +82,12 @@ pub struct Checksum {
     pub calculated: u16,
 }
 
+impl ChecksumKind {
+    pub fn updated_on_save(self) -> bool {
+        matches!(self, Self::Flash | Self::FlashComplement)
+    }
+}
+
 impl Checksum {
     pub fn valid(self) -> bool {
         self.stored == self.calculated
@@ -148,29 +100,35 @@ struct ByteEdit {
     after: u8,
 }
 
-enum Edit {
-    Calibration(Vec<ByteEdit>),
-    Rom { before: RomMode, after: RomMode },
-}
-
 pub struct Image {
-    profile: Profile,
+    rom_layout: Option<rom::Layout>,
     passport_layout: passport::PassportLayout,
     data: Vec<u8>,
     saved: Vec<u8>,
     checksums: Vec<Checksum>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<Vec<ByteEdit>>,
+    redo: Vec<Vec<ByteEdit>>,
     revision: u64,
 }
 
 impl Image {
     pub fn new(data: Vec<u8>) -> Result<Self, FirmwareError> {
-        let profile = Profile::detect(&data)?;
+        if data.len() != IMAGE_SIZE {
+            return Err(FirmwareError::InvalidSize { actual: data.len() });
+        }
+        let id = &data[0x6020..0x6028];
+        if &data[0x600A..0x600E] != b"J5.1"
+            || !id.starts_with(b"J5")
+            || !id
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return Err(FirmwareError::UnsupportedImage);
+        }
         Ok(Self {
-            profile,
+            rom_layout: rom::Layout::locate(&data),
             passport_layout: passport::PassportLayout::detect(&data),
-            checksums: checksums(profile, &data),
+            checksums: checksums(&data),
             saved: data.clone(),
             data,
             undo: Vec::new(),
@@ -179,16 +137,8 @@ impl Image {
         })
     }
 
-    pub fn profile(&self) -> Profile {
-        self.profile
-    }
-
     pub fn software_id(&self) -> &str {
         std::str::from_utf8(&self.data[0x6020..0x6028]).expect("validated firmware identifier")
-    }
-
-    pub fn can_edit_map(&self) -> bool {
-        self.profile != Profile::Other
     }
 
     /// Bytes of the working image. Use [Self::to_bin] to export an image with updated checksums.
@@ -207,22 +157,15 @@ impl Image {
 
     /// Reads the decoded value, returning `None` for a node outside the calibration.
     pub fn flag(&self, address: u16, bit: u8) -> Option<bool> {
-        self.flag_mask(address, bit)
-            .map(|mask| self.data[usize::from(address)] & mask != 0)
+        flag_mask(address, bit).map(|mask| self.data[usize::from(address)] & mask != 0)
     }
 
     pub fn saved_flag(&self, address: u16, bit: u8) -> Option<bool> {
-        self.flag_mask(address, bit)
-            .map(|mask| self.saved[usize::from(address)] & mask != 0)
+        flag_mask(address, bit).map(|mask| self.saved[usize::from(address)] & mask != 0)
     }
 
     pub fn set_flag(&mut self, address: u16, bit: u8, checked: bool) -> Result<(), FirmwareError> {
-        if !self.can_edit_map() {
-            return Err(FirmwareError::ReadOnly);
-        }
-        let mask = self
-            .flag_mask(address, bit)
-            .ok_or(FirmwareError::InvalidFlag)?;
+        let mask = flag_mask(address, bit).ok_or(FirmwareError::InvalidFlag)?;
         let address = usize::from(address);
         let before = self.data[address];
         let after = if checked {
@@ -234,12 +177,6 @@ impl Image {
         append_edits(&mut edits, &self.data, address, &[after]);
         self.commit_byte_edits(edits);
         Ok(())
-    }
-
-    fn flag_mask(&self, address: u16, bit: u8) -> Option<u8> {
-        let known_bank = matches!(address, 0x6051..=0x6052 | 0x60DA..=0x60DE)
-            || self.profile == Profile::L19 && matches!(address, 0x5FAC | 0x5FB0..=0x5FB1);
-        (known_bank && bit < 8).then(|| 1 << bit)
     }
 
     pub fn rpm(&self, index: usize) -> Option<u16> {
@@ -259,11 +196,21 @@ impl Image {
     }
 
     pub fn rom_mode(&self) -> RomMode {
-        rom::detect(self.profile, &self.data)
+        self.rom_mode_in(&self.data)
     }
 
     pub fn saved_rom_mode(&self) -> RomMode {
-        rom::detect(self.profile, &self.saved)
+        self.rom_mode_in(&self.saved)
+    }
+
+    fn rom_mode_in(&self, bytes: &[u8]) -> RomMode {
+        if let Some(layout) = self.rom_layout {
+            layout.mode(bytes)
+        } else if self.checksums.len() > 2 {
+            RomMode::Unknown
+        } else {
+            RomMode::Unsupported
+        }
     }
 
     pub fn set_rom_control(&mut self, enabled: bool) -> Result<(), FirmwareError> {
@@ -276,36 +223,34 @@ impl Image {
             (_, true) => RomMode::Stock,
             (_, false) => before,
         };
+        let mut edits = Vec::new();
         if before != after {
-            self.commit(Edit::Rom { before, after });
+            let layout = self.rom_layout.expect("recognized ROM layout");
+            for (address, bytes) in layout
+                .offsets()
+                .into_iter()
+                .zip(after.bytes().expect("known ROM mode"))
+            {
+                append_edits(&mut edits, &self.data, address, &bytes);
+            }
+            self.commit_byte_edits(edits);
         }
         Ok(())
     }
 
     fn commit_byte_edits(&mut self, edits: Vec<ByteEdit>) {
         if !edits.is_empty() {
-            self.commit(Edit::Calibration(edits));
+            self.apply(&edits, true);
+            self.undo.push(edits);
+            self.redo.clear();
         }
     }
 
-    fn commit(&mut self, edit: Edit) {
-        self.apply(&edit, true);
-        self.undo.push(edit);
-        self.redo.clear();
-    }
-
-    fn apply(&mut self, edit: &Edit, forward: bool) {
-        match edit {
-            Edit::Calibration(edits) => {
-                for edit in edits {
-                    self.data[edit.address] = if forward { edit.after } else { edit.before };
-                }
-            }
-            Edit::Rom { before, after } => {
-                rom::write(&mut self.data, if forward { *after } else { *before });
-            }
+    fn apply(&mut self, edits: &[ByteEdit], forward: bool) {
+        for edit in edits {
+            self.data[edit.address] = if forward { edit.after } else { edit.before };
         }
-        self.checksums = checksums(self.profile, &self.data);
+        refresh_checksums(&mut self.checksums, &self.data);
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -345,33 +290,18 @@ impl Image {
 
     /// Writes an updated BIN atomically and updates the saved baseline on success.
     pub fn save(&mut self, path: &Path, mode: SaveMode) -> std::io::Result<()> {
-        if !self.can_edit_map() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                FirmwareError::ReadOnly,
-            ));
-        }
         let output = self.to_bin();
         mode.write_bytes(path, &output)?;
         self.saved.clone_from(&output);
         self.data = output;
-        self.checksums = checksums(self.profile, &self.data);
+        refresh_checksums(&mut self.checksums, &self.data);
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
-    /// Exports the current image with recalculated checksums, without changing the edit state.
+    /// Exports the current image with recalculated Flash checksums.
     pub fn to_bin(&self) -> Vec<u8> {
         let mut output = self.data.clone();
-        if !self.can_edit_map() {
-            return output;
-        }
-        if self.profile == Profile::L19 {
-            let first = sum(&output[0x6000..0x8000]);
-            let second = sum(&output[0x8000..0xA000]);
-            put_word(&mut output, 0x5A23, first);
-            put_word(&mut output, 0xB6FD, second);
-        }
         update_flash_checksum(
             output
                 .as_mut_slice()
@@ -380,6 +310,15 @@ impl Image {
         );
         output
     }
+}
+
+fn flag_mask(address: u16, bit: u8) -> Option<u8> {
+    let start = usize::from(address);
+    (calibration_range(start, start + 1) && bit < 8).then(|| 1 << bit)
+}
+
+fn calibration_range(start: usize, end: usize) -> bool {
+    start >= 0x5F00 && end <= 0xA000 && !(start < 0x6050 && end > 0x600A)
 }
 
 fn append_edits(edits: &mut Vec<ByteEdit>, bytes: &[u8], start: usize, payload: &[u8]) {
@@ -429,35 +368,52 @@ pub fn update_flash_checksum(bytes: &mut [u8; IMAGE_SIZE]) {
     put_word(bytes, FLASH_SUM, total);
 }
 
-fn checksums(profile: Profile, bytes: &[u8]) -> Vec<Checksum> {
-    let total = flash_sum(bytes);
-    let mut result = vec![
-        Checksum {
-            kind: ChecksumKind::Flash,
-            stored: word(bytes, FLASH_SUM),
-            calculated: total,
-        },
-        Checksum {
-            kind: ChecksumKind::FlashComplement,
-            stored: word(bytes, FLASH_COMPLEMENT),
-            calculated: !total,
-        },
-    ];
-    if profile == Profile::L19 {
-        result.extend([
-            Checksum {
-                kind: ChecksumKind::Calibration6000,
-                stored: word(bytes, 0x5A23),
-                calculated: sum(&bytes[0x6000..0x8000]),
-            },
-            Checksum {
-                kind: ChecksumKind::Calibration8000,
-                stored: word(bytes, 0xB6FD),
-                calculated: sum(&bytes[0x8000..0xA000]),
-            },
-        ]);
+fn checksums(bytes: &[u8]) -> Vec<Checksum> {
+    let code = &bytes[..0x5F00];
+    let mut kinds = vec![ChecksumKind::Flash, ChecksumKind::FlashComplement];
+    for (kind, signature) in [
+        (
+            ChecksumKind::Calibration6000,
+            b"\x90\x5A\x23\xE4\x93\xFA\x90\x5A\x24\xE4\x93\xFB".as_slice(),
+        ),
+        (
+            ChecksumKind::Calibration8000,
+            b"\x90\xB6\xFD\xE4\x93\xFA\x90\xB6\xFE\xE4\x93\xFB".as_slice(),
+        ),
+    ] {
+        if code
+            .windows(signature.len())
+            .any(|window| window == signature)
+        {
+            kinds.push(kind);
+        }
     }
-    result
+    let flash = flash_sum(bytes);
+    kinds
+        .into_iter()
+        .map(|kind| checksum(kind, bytes, flash))
+        .collect()
+}
+
+fn refresh_checksums(checksums: &mut [Checksum], bytes: &[u8]) {
+    let flash = flash_sum(bytes);
+    for value in checksums {
+        *value = checksum(value.kind, bytes, flash);
+    }
+}
+
+fn checksum(kind: ChecksumKind, bytes: &[u8], flash: u16) -> Checksum {
+    let (address, calculated) = match kind {
+        ChecksumKind::Flash => (FLASH_SUM, flash),
+        ChecksumKind::FlashComplement => (FLASH_COMPLEMENT, !flash),
+        ChecksumKind::Calibration6000 => (0x5A23, sum(&bytes[0x6000..0x8000])),
+        ChecksumKind::Calibration8000 => (0xB6FD, sum(&bytes[0x8000..0xA000])),
+    };
+    Checksum {
+        kind,
+        stored: word(bytes, address),
+        calculated,
+    }
 }
 
 #[cfg(test)]

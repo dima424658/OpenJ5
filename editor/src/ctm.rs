@@ -197,9 +197,17 @@ impl Catalog {
                     entry.path.clone_from(&original.path);
                     entry.address = entry.address.or(original.address);
                     entry.encoding = original.encoding;
-                    entry.axes.clone_from(&original.axes);
-                    entry.axis_labels.clone_from(&original.axis_labels);
-                    if entry.units.is_empty() {
+                    if entry.axes.is_empty() {
+                        entry.axes.clone_from(&original.axes);
+                    }
+                    for (axis, label) in entry.axis_labels.iter_mut().enumerate() {
+                        if label.is_empty()
+                            && let Some(original) = original.axis_labels.get(axis)
+                        {
+                            label.clone_from(original);
+                        }
+                    }
+                    if original.units.starts_with(&entry.units) {
                         entry.units.clone_from(&original.units);
                     }
                 }
@@ -315,6 +323,9 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 }
                 Kind::Curve => {
                     entry.shape = vec![word(body, 0x1E)];
+                    entry.axes = vec![limits(0x22)];
+                    entry.axis_labels = vec![axis_label(&body[0x4D..0x6D]).ok_or_else(error)?];
+                    entry.units = name_field(0x6D, 0x8D)?;
                     entry.tags = vec![tag(0x8D)?];
                 }
                 Kind::Table if legacy => {
@@ -326,6 +337,11 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 }
                 Kind::Table => {
                     entry.shape = vec![usize::from(body[0x1E]), usize::from(body[0x20])];
+                    entry.axis_labels = [0x60, 0xA0]
+                        .into_iter()
+                        .map(|start| axis_label(&body[start..start + 0x20]).ok_or_else(error))
+                        .collect::<Result<_, _>>()?;
+                    entry.units = name_field(0x80, 0xA0)?;
                     entry.tags = vec![tag(0xC0)?, tag(0x1C0)?];
                 }
                 Kind::Scalar if legacy => entry.units = name_field(0x10, 0x21)?,

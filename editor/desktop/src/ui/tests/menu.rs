@@ -112,6 +112,8 @@ fn save_shortcut_writes_to_the_open_bin() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("current.bin");
     std::fs::write(&path, crate::ui::tests::SAMPLE).unwrap();
+    let map = directory.path().join(crate::ui::tests::SAMPLE_MAP_NAME);
+    std::fs::write(map, crate::ui::tests::SAMPLE_MAP).unwrap();
     let context = egui::Context::default();
     let mut editor = Editor::new(&context, None, None);
     assert!(!Command::Save.enabled(&editor));
@@ -155,6 +157,8 @@ fn save_overwrites_the_open_bin_and_updates_the_saved_baseline() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("current.bin");
     std::fs::write(&path, crate::ui::tests::SAMPLE).unwrap();
+    let map = directory.path().join(crate::ui::tests::SAMPLE_MAP_NAME);
+    std::fs::write(map, crate::ui::tests::SAMPLE_MAP).unwrap();
     let context = egui::Context::default();
     let mut editor = Editor::new(&context, Some(path.clone()), None);
     calibration(editor.image.as_ref().unwrap(), &editor.catalog, FAN_ON)
@@ -171,10 +175,16 @@ fn save_overwrites_the_open_bin_and_updates_the_saved_baseline() {
         calibration(&saved, &editor.catalog, FAN_ON).value(&saved, 0),
         Some(42.0)
     );
-    assert!(saved.checksums().iter().all(|sum| sum.valid()));
+    assert!(
+        saved
+            .checksums()
+            .iter()
+            .filter(|sum| sum.kind.updated_on_save())
+            .all(|sum| sum.valid())
+    );
     assert!(!editor.dirty());
     assert!(editor.error.is_none());
-    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
 #[test]

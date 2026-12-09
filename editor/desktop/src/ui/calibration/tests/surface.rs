@@ -6,7 +6,7 @@ use janvar_editor::firmware::Image;
 #[test]
 fn projected_point_selects_the_same_node_for_editing_and_reopening() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    let (catalog, _) = crate::ui::firmware::bundled_reference(image.profile()).unwrap();
+    let catalog = crate::ui::tests::sample_catalog();
     let table = calibration(&image, &catalog, IGNITION);
     let projector = Projector {
         center: Pos2::ZERO,

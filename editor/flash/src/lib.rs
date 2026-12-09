@@ -9,7 +9,7 @@ pub mod write;
 use std::io;
 use std::path::Path;
 
-use janvar_editor::firmware::{ChecksumKind, FirmwareError, IMAGE_SIZE, Image, Profile, SaveMode};
+use janvar_editor::firmware::{ChecksumKind, FirmwareError, IMAGE_SIZE, Image, SaveMode};
 use thiserror::Error;
 
 pub const BLOCK_SIZE: usize = 128;
@@ -20,7 +20,7 @@ pub enum FlashImageError {
     #[error(transparent)]
     Firmware(#[from] FirmwareError),
     #[error("firmware {0} is not supported for programming 2112-1411020-41")]
-    WrongProfile(String),
+    UnsupportedImage(String),
     #[error("{kind:?} checksum is {stored:#06x}, expected {calculated:#06x}")]
     Checksum {
         kind: ChecksumKind,
@@ -48,10 +48,16 @@ impl WriteImage {
         let supported = match image.software_id() {
             "J5V05J16" => image.bytes().starts_with(b"\x02\x13\x58\x02\x07\x45"),
             "J5V05N35" => image.bytes().starts_with(b"\x02\x13\x52\x02\x07\x45"),
-            _ => image.profile() == Profile::L19,
+            "J5V05L19" => {
+                image.bytes().starts_with(b"\x02\x20\x4D\x02\x07\x8C")
+                    && &image.bytes()[0x3F95..0x3F98] == b"\x90\x6A\xC8"
+                    && &image.bytes()[0x5317..0x531C] == b"\x90\x5A\x23\xE4\x93"
+                    && &image.bytes()[0x5398..0x539D] == b"\x90\xB6\xFD\xE4\x93"
+            }
+            _ => false,
         };
         if !supported {
-            return Err(FlashImageError::WrongProfile(
+            return Err(FlashImageError::UnsupportedImage(
                 image.software_id().to_owned(),
             ));
         }

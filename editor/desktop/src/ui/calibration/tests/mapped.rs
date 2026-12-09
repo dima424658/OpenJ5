@@ -7,7 +7,7 @@ fn mapped_table_places_axis_values_in_the_header_row_and_column() {
 
     let context = egui::Context::default();
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    let (catalog, _) = crate::ui::firmware::bundled_reference(image.profile()).unwrap();
+    let catalog = crate::ui::tests::sample_catalog();
     let entry = catalog
         .entries()
         .iter()
@@ -79,7 +79,7 @@ fn mapped_table_places_axis_values_in_the_header_row_and_column() {
 fn mapped_surface_shows_the_value_range() {
     let context = egui::Context::default();
     let mut image = Image::new(crate::ui::tests::SAMPLE.to_vec()).unwrap();
-    let (catalog, _) = crate::ui::firmware::bundled_reference(image.profile()).unwrap();
+    let catalog = crate::ui::tests::sample_catalog();
     let entry = catalog
         .entries()
         .iter()

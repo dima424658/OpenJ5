@@ -147,7 +147,7 @@ impl Image {
     }
 
     pub fn set_passport(&mut self, field: PassportField, value: &str) -> Result<(), FirmwareError> {
-        if !self.can_edit_map() || self.passport(field).is_none() {
+        if self.passport(field).is_none() {
             return Err(FirmwareError::ReadOnly);
         }
         let (payload, width) = self.passport_slot(field).ok_or(FirmwareError::ReadOnly)?;

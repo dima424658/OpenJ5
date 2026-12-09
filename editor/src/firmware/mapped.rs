@@ -108,7 +108,7 @@ impl MapCalibration {
                     && !(start < 0xB6FF && end > 0xB6FD)
             }
             Some(0xFFFFFF96) => start >= 0x4000 && end <= 0xA000,
-            _ => start >= 0x5F00 && end <= 0xA000 && !(start < 0x6050 && end > 0x600A),
+            _ => super::calibration_range(start, end),
         };
         Ok(Self {
             start,
@@ -137,7 +137,6 @@ impl MapCalibration {
     }
     pub fn writable(&self, image: &Image) -> bool {
         self.writable
-            && image.can_edit_map()
             && self.compatible(image)
             && self
                 .address_token

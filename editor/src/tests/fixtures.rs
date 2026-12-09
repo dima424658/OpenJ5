@@ -1,6 +1,6 @@
 use crate::{
     ctm::Catalog,
-    firmware::{Image, MapCalibration, Profile},
+    firmware::{Image, MapCalibration},
 };
 
 pub(crate) const IGNITION: [u8; 4] = [0x32, 0x28, 0x79, 0x9F];
@@ -9,17 +9,17 @@ pub(crate) const FAN_ON: [u8; 4] = [0x03, 0xD9, 0xCA, 0x09];
 pub(crate) const FAN_OFF: [u8; 4] = [0xCE, 0xF5, 0x66, 0xCE];
 pub(crate) const AIR_CHARGE: [u8; 4] = [0x4E, 0x7F, 0x9E, 0x27];
 
-pub(crate) fn reference(profile: Profile) -> Catalog {
-    let bytes = match profile {
-        Profile::L19 => include_bytes!("../../../bins/J5V05L19_738.j5").as_slice(),
-        Profile::I02 => include_bytes!("../../../bins/J5V13I02_0738.j5").as_slice(),
-        _ => panic!("missing test map for {profile:?}"),
+pub(crate) fn reference(software: &str) -> Catalog {
+    let bytes = match software {
+        "J5V05L19" => include_bytes!("../../../bins/J5V05L19_738.j5").as_slice(),
+        "J5V13I02" => include_bytes!("../../../bins/J5V13I02_0738.j5").as_slice(),
+        _ => panic!("missing test map for {software:?}"),
     };
     Catalog::parse(bytes).unwrap()
 }
 
 pub(crate) fn calibration(image: &Image, id: [u8; 4]) -> MapCalibration {
-    let catalog = reference(image.profile());
+    let catalog = reference(image.software_id());
     catalog.entries()[catalog.find(id).unwrap()]
         .numeric(image)
         .unwrap()

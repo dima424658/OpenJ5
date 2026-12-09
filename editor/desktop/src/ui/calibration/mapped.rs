@@ -63,13 +63,8 @@ impl MappedEditor {
         let saved = calibration
             .saved_value(image, selected)
             .expect("valid saved node");
-        let note = if writable {
-            None
-        } else if image.can_edit_map() {
-            Some("Просмотр. Смещение находится вне области разрешённой записи.")
-        } else {
-            Some("Просмотр. Для этой версии BIN схема контрольных сумм ещё не проверена.")
-        };
+        let note =
+            (!writable).then_some("Просмотр. Смещение находится вне области разрешённой записи.");
         let action = inspector::show(
             ui,
             CellDetails {

@@ -123,6 +123,33 @@ fn opening_a_0923_map_uses_the_adjacent_0738_reference() {
 }
 
 #[test]
+fn opening_a_0923_map_without_a_0738_reference_shows_available_entries() {
+    let directory = tempfile::tempdir().unwrap();
+    let bin = directory.path().join("J5V05L19.bin");
+    let map = directory.path().join("J5V05L19_0923.j5");
+    std::fs::write(&bin, crate::ui::tests::SAMPLE).unwrap();
+    std::fs::write(&map, MAP_0923).unwrap();
+
+    let mut editor = Editor::new(&egui::Context::default(), Some(bin), None);
+    editor.open_map(&map).unwrap();
+    assert_eq!(editor.catalog.build(), Build::Ctp0923);
+    assert!(
+        editor
+            .catalog
+            .entries()
+            .iter()
+            .any(|entry| !entry.flags.is_empty())
+    );
+    assert!(
+        editor
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("требует карты 0738")
+    );
+}
+
+#[test]
 fn map_filenames_allow_underscores_inside_the_software_id() {
     for name in ["J5trs_251.j5", "J5TRS251_19.j5", "J5TRS251 0738.j5"] {
         assert!(matches_software(Path::new(name), "J5TRS251", false));
@@ -154,13 +181,12 @@ fn opens_j5ls_v46_with_its_adjacent_map() {
         std::env::var_os("JANVAR_V46_FIXTURE_DIR").expect("path to the J5LS V46 package"),
     );
     let ctx = egui::Context::default();
-    let editor = Editor::new(&ctx, Some(package.join("J5LS_V46.BIN")), None);
+    let mut editor = Editor::new(&ctx, Some(package.join("J5LS_V46.BIN")), None);
     assert!(editor.error.is_none(), "{:?}", editor.error);
     assert_eq!(editor.catalog_source, "j5ls_v46.j5");
     let image = editor.image.as_ref().unwrap();
     assert_eq!(image.software_id(), "J5LS_V46");
     assert!(image.checksums().iter().all(|sum| sum.valid()));
-    assert!(!image.can_edit_map());
 
     let entries = editor.catalog.entries();
     assert_eq!(entries.len(), 315);
@@ -179,4 +205,20 @@ fn opens_j5ls_v46_with_its_adjacent_map() {
     assert_eq!(value_at(0x60C8), Some(95.0));
     assert_eq!(value_at(0x60C7), Some(93.0));
     assert_eq!(value_at(0x8E2A), Some(1.5));
+    let entry = entries
+        .iter()
+        .find(|entry| entry.address == Some(0x60C8))
+        .unwrap();
+    let threshold = entry.numeric(image).unwrap();
+    let image = editor.image.as_mut().unwrap();
+    threshold.set(image, 0, 96.0).unwrap();
+    let reopened = janvar_editor::firmware::Image::new(image.to_bin()).unwrap();
+    assert_eq!(threshold.value(&reopened, 0), Some(96.0));
+    assert!(
+        reopened
+            .checksums()
+            .iter()
+            .filter(|sum| sum.kind.updated_on_save())
+            .all(|sum| sum.valid())
+    );
 }

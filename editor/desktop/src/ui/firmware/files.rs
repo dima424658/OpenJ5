@@ -4,7 +4,7 @@ use crate::ui::theme;
 use crate::ui::{Editor, FileAction};
 use eframe::egui;
 use janvar_editor::ctm::{Build, Catalog};
-use janvar_editor::firmware::{self, Profile, SaveMode};
+use janvar_editor::firmware::{self, SaveMode};
 use janvar_editor::lin::{LinkFile, j5_signature};
 use std::path::{Component, Path, PathBuf};
 
@@ -26,7 +26,6 @@ impl Editor {
     pub(in crate::ui) fn open_bin(&mut self, path: PathBuf) -> Result<(), String> {
         let image = firmware::open(&path).map_err(|error| error.to_string())?;
         self.directories.opened_firmware(&path);
-        let profile = image.profile();
         self.passport.sync(&image);
         self.image = Some(image);
         self.change_count_cache = None;
@@ -77,25 +76,19 @@ impl Editor {
             }
         }
 
-        let automatic = if let Some((catalog, name)) = bundled_reference(profile) {
-            self.set_catalog(catalog, name.into());
-            true
-        } else {
-            self.set_catalog(Catalog::empty(), "Карта не загружена".into());
-            let software = self.image.as_ref().expect("opened BIN").software_id();
-            if let Some(map) = adjacent_reference(&self.directories.maps, software)
-                .or_else(|| adjacent_reference(parent_dir(&path), software))
-            {
-                match self.open_map(&map) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        link_error.get_or_insert(error);
-                        false
-                    }
+        self.set_catalog(Catalog::empty(), "Карта не загружена".into());
+        let software = self.image.as_ref().expect("opened BIN").software_id();
+        let map = adjacent_reference(&self.directories.maps, software)
+            .or_else(|| adjacent_reference(bin_dir, software));
+        let automatic = match map {
+            Some(map) => match self.open_map(&map) {
+                Ok(()) => true,
+                Err(error) => {
+                    link_error.get_or_insert(error);
+                    false
                 }
-            } else {
-                false
-            }
+            },
+            None => false,
         };
         self.view = super::super::View::Passport;
         self.notice = Some(format!("Открыт {}", self.file_name()));
@@ -151,9 +144,7 @@ impl Editor {
             .map_err(|error| format!("Не удалось прочитать карту {}. {error}", path.display()))?;
         let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
         let mut catalog = parse()?;
-        let bundled = bundled_reference(image.profile()).map(|(catalog, _)| catalog);
-        if bundled.is_none()
-            && !linked
+        if !linked
             && !matches_software(
                 path,
                 image.software_id(),
@@ -168,20 +159,10 @@ impl Editor {
 
         let mut incomplete = false;
         match catalog.build() {
-            Build::OnlineTuner | Build::Ctp0738 => {
-                if let Some(reference) = &bundled
-                    && !linked
-                {
-                    catalog = catalog
-                        .with_reference(reference)
-                        .map_err(|error| error.to_string())?;
-                }
-                if catalog.build() == Build::Ctp0738 && (bundled.is_none() || linked) {
-                    self.reference_0738 = Some(parse()?);
-                }
-            }
+            Build::OnlineTuner => {}
+            Build::Ctp0738 => self.reference_0738 = Some(parse()?),
             Build::Ctp0923 => {
-                let adjacent = if self.reference_0738.is_none() && bundled.is_none() {
+                let adjacent = if self.reference_0738.is_none() {
                     let software = image.software_id();
                     adjacent_reference(parent_dir(path), software)
                         .or_else(|| {
@@ -194,12 +175,7 @@ impl Editor {
                 } else {
                     None
                 };
-                let reference = if linked {
-                    self.reference_0738.as_ref().or(bundled.as_ref())
-                } else {
-                    bundled.as_ref().or(self.reference_0738.as_ref())
-                }
-                .or(adjacent.as_ref());
+                let reference = self.reference_0738.as_ref().or(adjacent.as_ref());
                 if let Some(reference) = reference {
                     catalog = match catalog.with_reference(reference) {
                         Ok(catalog) => catalog,
@@ -209,10 +185,8 @@ impl Editor {
                         }
                         Err(error) => return Err(error.to_string()),
                     };
-                } else if linked {
-                    incomplete = true;
                 } else {
-                    return Err("Сначала откройте карту 0738 для этого BIN.".into());
+                    incomplete = true;
                 }
             }
         }
@@ -515,18 +489,3 @@ fn resolve_case_insensitive(directory: &Path, name: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 #[path = "tests/files.rs"]
 mod tests;
-
-pub(in crate::ui) fn bundled_reference(profile: Profile) -> Option<(Catalog, &'static str)> {
-    let (data, name) = match profile {
-        Profile::L19 => (
-            include_bytes!("../../../../../bins/J5V05L19_738.j5").as_slice(),
-            "J5V05L19_738.j5",
-        ),
-        Profile::I02 => (
-            include_bytes!("../../../../../bins/J5V13I02_0738.j5").as_slice(),
-            "J5V13I02_0738.j5",
-        ),
-        _ => return None,
-    };
-    Some((Catalog::parse(data).expect("bundled 0738 map"), name))
-}

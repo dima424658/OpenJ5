@@ -7,13 +7,19 @@ pub(super) const FAN_ON: [u8; 4] = [0x03, 0xD9, 0xCA, 0x09];
 
 pub(super) const SAMPLE: &[u8] = include_bytes!("../../../../../bins/J5v05l19.bin");
 
+pub(super) const SAMPLE_MAP_NAME: &str = "J5V05L19_738.j5";
+pub(super) const SAMPLE_MAP: &[u8] = include_bytes!("../../../../../bins/J5V05L19_738.j5");
+
+pub(super) fn sample_catalog() -> Catalog {
+    Catalog::parse(SAMPLE_MAP).unwrap()
+}
+
 pub(super) fn sample_editor(ctx: &egui::Context) -> Editor {
     let mut editor = Editor::new(ctx, None, None);
     let image = Image::new(SAMPLE.to_vec()).unwrap();
-    let (catalog, name) = super::firmware::bundled_reference(image.profile()).unwrap();
     editor.passport.sync(&image);
     editor.image = Some(image);
-    editor.set_catalog(catalog, name.into());
+    editor.set_catalog(sample_catalog(), SAMPLE_MAP_NAME.into());
     editor.view = View::Passport;
     editor
 }
@@ -326,6 +332,7 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("opened.bin");
     std::fs::write(&path, SAMPLE).unwrap();
+    std::fs::write(directory.path().join(SAMPLE_MAP_NAME), SAMPLE_MAP).unwrap();
     let ctx = egui::Context::default();
     let mut editor = Editor::new(&ctx, Some(path), None);
     let text_position = |output: &egui::FullOutput, label: &str| {
@@ -463,9 +470,9 @@ fn focused_ignition_cell_moves_selection_and_focus_with_arrow_keys() {
 }
 
 #[test]
-fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
+fn bin_with_new_software_id_reports_checksum_mismatch_and_offers_map_picker() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("readonly.bin");
+    let path = directory.path().join("custom.bin");
     let mut bytes = SAMPLE.to_vec();
     bytes[0x600a..0x600e].copy_from_slice(b"J5.1");
     bytes[0x6020..0x6028].copy_from_slice(b"J5REVIEW");
@@ -473,7 +480,6 @@ fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
     std::fs::write(&path, bytes).unwrap();
     let ctx = egui::Context::default();
     let mut editor = Editor::new(&ctx, Some(path), None);
-    assert!(!editor.image.as_ref().unwrap().can_edit_map());
     assert!(
         editor
             .image
@@ -484,8 +490,10 @@ fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
             .any(|sum| !sum.valid())
     );
     let output = frame(&mut editor, &ctx, Vec::new());
-    for label in ["Суммы не сходятся · только просмотр", "Выбрать карту…"]
-    {
+    for label in [
+        "Дополнительная сумма калибровок не сходится",
+        "Выбрать карту…",
+    ] {
         assert!(
             output.shapes.iter().any(|shape| matches!(
                 &shape.shape, egui::Shape::Text(text) if text.galley.text() == label
@@ -830,6 +838,6 @@ fn startup_opens_a_bin_path_with_spaces_and_non_ascii_characters() {
     assert!(editor.error.is_none());
     assert_eq!(editor.current_path(), Some(path.as_path()));
     assert_eq!(editor.image.as_ref().unwrap().bytes(), SAMPLE);
-    assert!(!editor.catalog.entries().is_empty());
+    assert!(editor.catalog.entries().is_empty());
     assert!(editor.view == View::Passport);
 }

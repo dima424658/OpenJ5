@@ -14,6 +14,7 @@ fn readback(image: &mut Image) -> Vec<u8> {
             .unwrap()
             .checksums()
             .iter()
+            .filter(|sum| sum.kind.updated_on_save())
             .all(|sum| sum.valid())
     );
     std::fs::read(path).unwrap()
@@ -29,8 +30,9 @@ fn changed(before: &[u8], after: &[u8]) -> Vec<usize> {
 }
 
 fn calibration_changes(before: &[u8], after: &[u8]) -> Vec<usize> {
-    changed(before, after).into_iter()
-        .filter(|offset| !matches!(offset, 0x5A23..=0x5A24 | 0xB6FD..=0xB6FE | 0xFFFA..=0xFFFB | 0xFFFE..=0xFFFF))
+    changed(before, after)
+        .into_iter()
+        .filter(|offset| !matches!(offset, 0xFFFA..=0xFFFB | 0xFFFE..=0xFFFF))
         .collect()
 }
 
@@ -145,7 +147,7 @@ fn mapped_encodings_round_trip_every_possible_byte() {
 }
 
 #[test]
-fn invalid_values_and_unverified_data_leave_image_untouched() {
+fn invalid_numeric_edits_leave_image_untouched() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
     for (param, index, input) in [
         (FAN_ON, 0, f64::NAN),
@@ -161,20 +163,24 @@ fn invalid_values_and_unverified_data_leave_image_untouched() {
     }
     assert!(!image.can_undo());
     assert_eq!(image.to_bin(), SAMPLE);
+}
 
+#[test]
+fn edits_and_saves_a_calibration_with_a_new_software_identifier() {
     let mut bytes = SAMPLE.to_vec();
     bytes[0x6020..0x6028].copy_from_slice(b"J5REVIEW");
-    let mut unverified = Image::new(bytes.clone()).unwrap();
-    let map = reference(Profile::L19);
+    let mut image = Image::new(bytes.clone()).unwrap();
+    let map = reference("J5V05L19");
     let entry = &map.entries()[map.find(FAN_ON).unwrap()];
-    let fan = entry.numeric(&unverified).unwrap();
-    assert_eq!(fan.value(&unverified, 0), Some(101.0));
-    assert!(matches!(
-        fan.set(&mut unverified, 0, 42.0),
-        Err(FirmwareError::ReadOnly)
-    ));
-    assert_eq!(unverified.bytes(), bytes);
-    assert!(!unverified.can_undo());
+    let fan = entry.numeric(&image).unwrap();
+    assert_eq!(fan.value(&image, 0), Some(101.0));
+    fan.set(&mut image, 0, 42.0).unwrap();
+    assert!(image.undo());
+    assert_eq!(image.bytes(), bytes);
+    assert!(image.redo());
+    let saved = Image::new(readback(&mut image)).unwrap();
+    assert_eq!(saved.software_id(), "J5REVIEW");
+    assert_eq!(fan.value(&saved, 0), Some(42.0));
 }
 
 #[test]
@@ -246,7 +252,7 @@ fn protection_rejects_partial_unknown_and_unsupported_code() {
 }
 
 #[test]
-fn full_and_regional_checksums_match_independent_calculation() {
+fn saves_ctp_flash_checksums_and_reports_regional_checksums() {
     for (stock, expected) in [(SAMPLE.as_slice(), 0x7602), (I02, 0xB4CE)] {
         let mut image = Image::new(stock.to_vec()).unwrap();
         assert_eq!(image.checksums()[0].stored, expected);
@@ -260,18 +266,26 @@ fn full_and_regional_checksums_match_independent_calculation() {
         assert_eq!(word(&bin, 0xFFFE), checksum(&bin));
         assert_eq!(word(&bin, 0xFFFA), !checksum(&bin));
         assert_eq!(&bin[0xFFFC..0xFFFE], &stock[0xFFFC..0xFFFE]);
-        if image.profile() == Profile::L19 {
-            assert_eq!(word(&bin, 0x5A23), checksum(&bin[0x6000..0x8000]));
-            assert_eq!(word(&bin, 0xB6FD), checksum(&bin[0x8000..0xA000]));
+        assert_eq!(word(&bin, 0x5A23), word(stock, 0x5A23));
+        assert_eq!(word(&bin, 0xB6FD), word(stock, 0xB6FD));
+        if stock == SAMPLE {
+            assert_eq!(
+                image.checksums()[2].calculated,
+                checksum(&bin[0x6000..0x8000])
+            );
+            assert_eq!(
+                image.checksums()[3].calculated,
+                checksum(&bin[0x8000..0xA000])
+            );
+            assert!(!image.checksums()[2].valid());
         } else {
             assert_eq!(image.checksums().len(), 2);
-            assert_eq!(word(&bin, 0x5A23), word(stock, 0x5A23));
         }
     }
 }
 
 #[test]
-fn repairing_stale_regional_checksum_updates_both_checksum_levels() {
+fn saving_preserves_regional_checksum_words_and_reports_stale_values() {
     let mut edited = SAMPLE.to_vec();
     edited[0x60C8] -= 1;
     let total = flash_sum(&edited);
@@ -282,7 +296,8 @@ fn repairing_stale_regional_checksum_updates_both_checksum_levels() {
     assert!(!image.checksums()[2].valid());
     let saved = readback(&mut image);
     assert!(calibration_changes(&edited, &saved).is_empty());
-    assert_eq!(word(&saved, 0x5A23), 0xD3B1);
+    assert_eq!(saved, edited);
+    assert_eq!(image.checksums()[2].calculated, 0xD3B1);
 }
 
 #[test]
@@ -305,12 +320,12 @@ fn saving_failed_copy_preserves_destination_and_edit_history() {
 }
 
 #[test]
-fn rejects_invalid_length_and_incompatible_bin_layout() {
+fn validates_bin_format_independently_of_regional_checksum_routines() {
     assert!(Image::new(vec![0; IMAGE_SIZE - 1]).is_err());
     assert!(Image::new(vec![0; IMAGE_SIZE]).is_err());
     let mut incompatible = SAMPLE.to_vec();
     incompatible[0x5317] = 0;
-    assert!(Image::new(incompatible).is_err());
+    assert_eq!(Image::new(incompatible).unwrap().checksums().len(), 3);
 }
 
 #[test]
@@ -365,7 +380,7 @@ fn out_of_bounds_reads_and_table_coordinates_are_rejected() {
     );
     assert_eq!(image.rpm(16), None);
     assert_eq!(image.load_axis(usize::MAX), None);
-    let catalog = reference(image.profile());
+    let catalog = reference(image.software_id());
     let idle = &catalog.entries()[catalog.find(IDLE).unwrap()];
     for (index, expected) in [
         (0, Some(-40.0)),
@@ -498,7 +513,9 @@ fn passport_resolves_relocated_replies_without_a_known_profile() {
     bytes[replies].fill(0);
     bytes[0x6020..0x6028].copy_from_slice(b"J5CUSTOM");
     let mut image = Image::new(bytes).unwrap();
-    assert_eq!(image.profile(), Profile::Other);
+    assert_eq!(image.software_id(), "J5CUSTOM");
+    assert_eq!(image.checksums().len(), 4);
+    assert_eq!(image.rom_mode(), RomMode::Stock);
     assert_eq!(
         image.passport_slot(PassportField::HardwareNumber),
         Some((0xA005, 16))
@@ -515,11 +532,11 @@ fn passport_resolves_relocated_replies_without_a_known_profile() {
         image.passport(PassportField::SoftwareIdentifier),
         Some("J5V05L19")
     );
-    assert!(matches!(
-        image.set_passport(PassportField::HardwareNumber, "2112"),
-        Err(FirmwareError::ReadOnly)
-    ));
-    assert!(!image.has_changes());
+    image
+        .set_passport(PassportField::HardwareNumber, "2112")
+        .unwrap();
+    let edited = Image::new(readback(&mut image)).unwrap();
+    assert_eq!(edited.passport(PassportField::HardwareNumber), Some("2112"));
 }
 
 #[test]
@@ -540,7 +557,7 @@ fn checkbox_changes_one_bit_preserves_other_bits_and_survives_save() {
         assert_eq!(reopened.flag(0x6051, 1), Some(!previous_value));
     }
     let mut i02 = Image::new(I02.to_vec()).unwrap();
-    assert!(i02.set_flag(0x5FB0, 1, true).is_err());
+    assert!(i02.set_flag(0x4FB0, 1, true).is_err());
     assert!(i02.set_flag(0x6051, 8, true).is_err());
     assert!(i02.set_flag(0x6020, 1, true).is_err());
     assert!(!i02.has_changes());

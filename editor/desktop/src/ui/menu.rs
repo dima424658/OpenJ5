@@ -102,17 +102,8 @@ impl Command {
             return false;
         }
         match self {
-            Self::Save => {
-                editor
-                    .image
-                    .as_ref()
-                    .is_some_and(janvar_editor::firmware::Image::can_edit_map)
-                    && editor.current_path().is_some()
-            }
-            Self::SaveAs => editor
-                .image
-                .as_ref()
-                .is_some_and(janvar_editor::firmware::Image::can_edit_map),
+            Self::Save => editor.image.is_some() && editor.current_path().is_some(),
+            Self::SaveAs => editor.image.is_some(),
             Self::Undo => editor
                 .image
                 .as_ref()

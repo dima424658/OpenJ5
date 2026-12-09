@@ -17,13 +17,16 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
                     }
                     return;
                 };
-                let valid = image.checksums().iter().all(|sum| sum.valid());
-                let (status, color) = if valid {
+                let (status, color) = if image.checksums().iter().all(|sum| sum.valid()) {
                     ("Суммы сходятся", MINT)
-                } else if image.can_edit_map() {
-                    ("Суммы будут обновлены при сохранении", ACCENT)
+                } else if image
+                    .checksums()
+                    .iter()
+                    .any(|sum| !sum.valid() && !sum.kind.updated_on_save())
+                {
+                    ("Дополнительная сумма калибровок не сходится", ACCENT)
                 } else {
-                    ("Суммы не сходятся · только просмотр", ACCENT)
+                    ("Суммы будут обновлены при сохранении", ACCENT)
                 };
                 theme::status_dot(ui, color);
                 let status = ui
