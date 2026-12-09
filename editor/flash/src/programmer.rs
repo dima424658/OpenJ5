@@ -61,6 +61,15 @@ mod serial {
         timeout: Duration,
         report: impl FnMut(Event) + 'static,
     ) -> Result<usize, OperationError> {
+        if let Operation::ReadFlash(path) | Operation::ReadEeprom(path) = operation {
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => return Err(format!("Output already exists: {}", path.display()).into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("Cannot check output {}: {error}", path.display()).into());
+                }
+            }
+        }
         let bootstrap = Bootstrap::embedded()?;
         let report = Rc::new(RefCell::new(report));
         let open = || connect(port, &bootstrap, timeout, Rc::clone(&report));
@@ -178,4 +187,24 @@ pub fn run(
     _report: impl FnMut(Event) + 'static,
 ) -> Result<usize, OperationError> {
     Err("Serial programming requires Windows, macOS, or Linux".into())
+}
+
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_rejects_an_existing_backup_before_touching_the_port() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("backup.bin");
+        std::fs::write(&destination, b"existing backup").unwrap();
+        let operation = Operation::ReadFlash(destination.clone());
+
+        let error = run(&operation, "", Duration::ZERO, |_| {
+            panic!("started serial I/O")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("Output already exists"));
+        assert_eq!(std::fs::read(destination).unwrap(), b"existing backup");
+    }
 }
