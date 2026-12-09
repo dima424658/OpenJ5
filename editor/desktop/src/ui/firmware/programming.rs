@@ -1,4 +1,5 @@
 use super::{directories::Directories, files};
+use crate::ui::style;
 use crate::ui::{Editor, FileAction, theme};
 use eframe::egui;
 use janvar_editor::firmware::Image;
@@ -197,10 +198,10 @@ impl Setup {
             Action::ReadFlash => file_output(ui, &mut self.output, "flash.bin", "BIN", "bin"),
             Action::ReadEeprom => file_output(ui, &mut self.output, "eeprom.eep", "EEPROM", "eep"),
             Action::ClearFlash => {
-                ui.colored_label(theme::DANGER, "Вся Flash будет стёрта.");
+                ui.colored_label(style::DANGER, "Вся Flash будет стёрта.");
             }
             Action::ClearEeprom => {
-                ui.colored_label(theme::DANGER, "Вся EEPROM будет очищена.");
+                ui.colored_label(style::DANGER, "Вся EEPROM будет очищена.");
             }
         }
         let overwrite = match self.action {
@@ -209,10 +210,10 @@ impl Setup {
             _ => None,
         };
         if let Some(text) = overwrite {
-            ui.colored_label(theme::DANGER, text);
+            ui.colored_label(style::DANGER, text);
         }
         if let Some(error) = &self.error {
-            ui.colored_label(theme::DANGER, error);
+            ui.colored_label(style::DANGER, error);
         }
     }
 
@@ -237,7 +238,7 @@ impl Setup {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.checksum)
                         .hint_text("HEX")
-                        .desired_width(90.0),
+                        .desired_width(style::VALUE_INPUT_WIDTH),
                 );
             });
             file_input(
@@ -560,7 +561,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
         Dialog::Setup(mut setup) => {
             let filename = editor.file_name();
             let modal = egui::Modal::new(egui::Id::unique("ecu-setup")).show(context, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(style::DIALOG_WIDTH);
                 ui.heading(setup.action.label());
                 if setup.action != Action::PrepareFlash {
                     editor.programming.connection(ui);
@@ -603,7 +604,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
                 Some(Dialog::Finished(result))
             } else {
                 egui::Modal::new(egui::Id::unique("ecu-progress")).show(context, |ui| {
-                    ui.set_width(420.0);
+                    ui.set_width(style::DIALOG_WIDTH);
                     task.show(ui);
                 });
                 Some(Dialog::Running(task))
@@ -611,7 +612,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
         }
         Dialog::Finished(result) => {
             let modal = egui::Modal::new(egui::Id::unique("ecu-result")).show(context, |ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(style::DIALOG_WIDTH);
                 let open = match &result {
                     Ok(completion) => {
                         ui.label(&completion.message);
@@ -624,7 +625,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
                         }
                     }
                     Err(error) => {
-                        ui.colored_label(theme::DANGER, error);
+                        ui.colored_label(style::DANGER, error);
                         None
                     }
                 };

@@ -1,5 +1,7 @@
 use super::labels;
-use super::theme::{self, ACCENT, MUTED};
+use super::style::{ACCENT, MUTED};
+use super::theme;
+use crate::ui::style;
 use eframe::egui::{self, RichText, Ui};
 use janvar_editor::j5::Catalog;
 
@@ -77,7 +79,7 @@ impl Navigation {
 
     pub fn show(&mut self, ui: &mut Ui, catalog: &Catalog, selected: Target) -> Option<Target> {
         ui.heading("Калибровки");
-        ui.add_space(3.0);
+        ui.add_space(style::GAP_COMPACT);
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Имя, адрес или ID")
@@ -135,7 +137,7 @@ fn row(ui: &mut Ui, selected: bool, title: &str) -> egui::Response {
         text = text.color(ACCENT).strong();
     }
     ui.add_sized(
-        [ui.available_width(), 32.0],
+        [ui.available_width(), style::NAVIGATION_ROW_HEIGHT],
         egui::Button::selectable(selected, (text, egui::Atom::grow())).wrap(),
     )
 }

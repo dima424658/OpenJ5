@@ -1,7 +1,8 @@
 use super::batch;
 use super::labels;
 use super::table;
-use crate::ui::theme::{self, MUTED};
+use crate::ui::style::{self, MUTED};
+use crate::ui::theme;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Id, RichText, Ui};
 use janvar_editor::firmware::{Batch, Image, Parameter, TableCell, idle_temperature};
@@ -91,7 +92,7 @@ pub fn show(
                     egui::TextEdit::singleline(input)
                         .id(cell.id)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(100.0),
+                        .desired_width(style::VALUE_INPUT_WIDTH),
                 )
                 .labelled_by(value_label.id);
             if edit.lost_focus() && ui.input(|state| state.key_pressed(egui::Key::Enter)) {
@@ -129,7 +130,7 @@ pub fn show(
         }
     }
     if let Some(saved) = cell.saved {
-        ui.add_space(4.0);
+        ui.add_space(style::GAP_COMPACT);
         property(ui, "Сохранено", format!("{saved} {}", cell.unit).trim_end());
         if cell.writable && ui.small_button("Вернуть сохранённое").clicked() {
             action = Some(ValueAction::Restore);
@@ -137,18 +138,21 @@ pub fn show(
     }
     if let Some(note) = cell.note.filter(|note| !note.is_empty()) {
         ui.separator();
-        ui.label(RichText::new(note).size(13.0).color(MUTED));
+        ui.label(RichText::new(note).size(style::CAPTION_TEXT).color(MUTED));
     }
     action
 }
 
 fn property(ui: &mut Ui, name: &str, value: impl Into<String>) {
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().interact_size.y = style::COMPACT_CONTROL_HEIGHT;
         ui.horizontal(|ui| {
             ui.label(theme::caption(name));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(value).monospace().size(12.0)).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(value).monospace().size(style::CAPTION_TEXT))
+                        .truncate(),
+                );
             });
         });
     });

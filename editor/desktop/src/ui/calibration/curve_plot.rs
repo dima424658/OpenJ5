@@ -1,8 +1,10 @@
 use super::labels::format_table_value;
-use crate::ui::theme::{self, BG, LINE, MINT, MUTED};
+use crate::ui::style::{BG, LINE, MINT, MUTED};
+use crate::ui::style::{BORDER, CAPTION_TEXT, PANEL_RADIUS, plot as style};
+use crate::ui::theme;
 use eframe::egui::{
-    Align2, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
-    epaint::TextShape, pos2, vec2,
+    Align2, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape,
+    Stroke, Ui, epaint::TextShape, pos2, vec2,
 };
 use std::f32::consts::FRAC_PI_2;
 
@@ -26,7 +28,7 @@ pub fn drag_point(
 ) -> Option<PointDrag> {
     let handle = ui
         .interact(
-            Rect::from_center_size(point, vec2(16.0, 16.0)),
+            Rect::from_center_size(point, style::POINT_HANDLE_SIZE),
             id,
             Sense::drag(),
         )
@@ -61,6 +63,32 @@ pub struct CurvePlot<'a> {
     pub bounds: (f64, f64),
 }
 
+pub(super) fn allocate_plot(ui: &mut Ui, layout: style::Layout) -> (Response, Painter, Rect) {
+    let size = vec2(
+        ui.available_width(),
+        (ui.available_height() - layout.reserved_height).clamp(layout.height.0, layout.height.1),
+    );
+    let (response, painter) = ui.allocate_painter(size, Sense::click());
+    painter.rect_filled(response.rect, PANEL_RADIUS, BG);
+    let rect = Rect::from_min_max(
+        response.rect.min + layout.top_left,
+        response.rect.max - layout.bottom_right,
+    );
+    (response, painter, rect)
+}
+
+pub(super) fn paint_curve(painter: &Painter, points: &[Pos2], show_points: bool) {
+    painter.add(Shape::line(
+        points.to_vec(),
+        Stroke::new(style::CURVE_LINE_WIDTH, MINT),
+    ));
+    if show_points {
+        for &point in points {
+            painter.circle_filled(point, style::CURVE_POINT_RADIUS, MINT);
+        }
+    }
+}
+
 pub(super) fn draw_y_axis(
     painter: &Painter,
     mut plot: Rect,
@@ -68,7 +96,7 @@ pub(super) fn draw_y_axis(
     ticks: impl Iterator<Item = f64>,
     unit: &str,
 ) -> Rect {
-    let tick_font = FontId::monospace(11.0);
+    let tick_font = FontId::monospace(CAPTION_TEXT);
     let ticks: Vec<_> = ticks
         .map(|value| {
             let label = painter.layout_no_wrap(format_table_value(value), tick_font.clone(), MUTED);
@@ -79,17 +107,24 @@ pub(super) fn draw_y_axis(
         .iter()
         .map(|(_, label)| label.size().x)
         .fold(0.0, f32::max);
-    let unit = (!unit.trim().is_empty())
-        .then(|| painter.layout_no_wrap(unit.to_owned(), FontId::proportional(12.0), MUTED));
-    let unit_space = unit.as_ref().map_or(0.0, |label| label.size().y + 6.0);
+    let unit = (!unit.trim().is_empty()).then(|| {
+        painter.layout_no_wrap(unit.to_owned(), FontId::proportional(CAPTION_TEXT), MUTED)
+    });
+    let unit_space = unit
+        .as_ref()
+        .map_or(0.0, |label| label.size().y + style::AXIS_LABEL_GAP);
     let left = plot.left();
-    plot.min.x += (8.0 + unit_space + tick_width + 7.0).max(58.0);
+    plot.min.x += (style::Y_LABEL_INSET + unit_space + tick_width + style::AXIS_LABEL_GAP)
+        .max(style::Y_AXIS_MIN_WIDTH);
     if !plot.is_positive() {
         return plot;
     }
 
     if let Some(unit) = unit {
-        let center = pos2(left + 8.0 + unit.size().y * 0.5, plot.center().y);
+        let center = pos2(
+            left + style::Y_LABEL_INSET + unit.size().y * 0.5,
+            plot.center().y,
+        );
         let origin = Align2::CENTER_CENTER.anchor_size(center, unit.size()).min;
         painter.add(
             TextShape::new(origin, unit, MUTED)
@@ -98,9 +133,9 @@ pub(super) fn draw_y_axis(
     }
     for (value, label) in ticks {
         let y = plot.bottom() - plot.height() * theme::normalize(value, bounds.0, bounds.1);
-        painter.hline(plot.x_range(), y, Stroke::new(1.0_f32, LINE));
+        painter.hline(plot.x_range(), y, Stroke::new(BORDER, LINE));
         let origin = Align2::RIGHT_CENTER
-            .anchor_size(pos2(plot.left() - 7.0, y), label.size())
+            .anchor_size(pos2(plot.left() - style::AXIS_LABEL_GAP, y), label.size())
             .min;
         painter.galley(origin, label, MUTED);
     }
@@ -114,33 +149,30 @@ impl CurvePlot<'_> {
         selected: usize,
         edit_bounds: Option<(f64, f64)>,
     ) -> Option<CurveAction> {
-        let size = vec2(
-            ui.available_width(),
-            (ui.available_height() - 86.0).clamp(235.0, 520.0),
-        );
-        let (response, painter) = ui.allocate_painter(size, Sense::click());
-        painter.rect_filled(response.rect, 6.0, BG);
-        let rect = Rect::from_min_max(
-            response.rect.min + vec2(0.0, 40.0),
-            response.rect.max - vec2(21.0, 48.0),
-        );
+        let (response, painter, rect) = allocate_plot(ui, style::MAPPED_LAYOUT);
         let (y0, y1) = self.bounds;
         let rect = draw_y_axis(
             &painter,
             rect,
             self.bounds,
-            ticks(y0, y1, (rect.height() / 36.0).clamp(3.0, 12.0) as usize),
+            ticks(
+                y0,
+                y1,
+                (rect.height() / style::Y_TICK_SPACING)
+                    .clamp(style::Y_TICK_COUNT.0, style::Y_TICK_COUNT.1) as usize,
+            ),
             self.labels[1],
         );
         if !rect.is_positive() {
             return None;
         }
-        let font = FontId::monospace(11.0);
+        let font = FontId::monospace(CAPTION_TEXT);
         let (x0, x1) = (self.x[0], self.x[self.x.len() - 1]);
         let px = |value| rect.left() + rect.width() * theme::normalize(value, x0, x1);
         let py = |value| rect.bottom() - rect.height() * theme::normalize(value, y0, y1);
 
-        let stride = (self.x.len() - 1).div_ceil((rect.width() / 48.0).max(1.0) as usize);
+        let stride =
+            (self.x.len() - 1).div_ceil((rect.width() / style::X_TICK_SPACING).max(1.0) as usize);
         let last = self.x.len() - 1;
         let last_label = painter.layout_no_wrap(format_table_value(x1), font.clone(), MUTED);
         let last_left = px(x1) - last_label.size().x * 0.5;
@@ -151,26 +183,26 @@ impl CurvePlot<'_> {
             .chain(std::iter::once(last))
         {
             let x = px(self.x[i]);
-            painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, LINE));
+            painter.vline(x, rect.y_range(), Stroke::new(BORDER, LINE));
             let label = if i == last {
                 last_label.clone()
             } else {
                 painter.layout_no_wrap(format_table_value(self.x[i]), font.clone(), MUTED)
             };
-            let label_rect =
-                Align2::CENTER_TOP.anchor_size(pos2(x, rect.bottom() + 10.0), label.size());
+            let label_rect = Align2::CENTER_TOP
+                .anchor_size(pos2(x, rect.bottom() + style::X_TICK_OFFSET), label.size());
             if label_rect.left() >= next_label_left
-                && (i == last || label_rect.right() + 6.0 <= last_left)
+                && (i == last || label_rect.right() + style::AXIS_LABEL_GAP <= last_left)
             {
-                next_label_left = label_rect.right() + 6.0;
+                next_label_left = label_rect.right() + style::AXIS_LABEL_GAP;
                 painter.galley(label_rect.min, label, MUTED);
             }
         }
         painter.text(
-            pos2(rect.center().x, rect.bottom() + 30.0),
+            pos2(rect.center().x, rect.bottom() + style::X_LABEL_OFFSET),
             Align2::CENTER_TOP,
             self.labels[0],
-            FontId::proportional(12.0),
+            FontId::proportional(CAPTION_TEXT),
             MUTED,
         );
 
@@ -192,21 +224,16 @@ impl CurvePlot<'_> {
         });
         let value = drag.as_ref().map_or(self.y[selected], |drag| drag.value);
         points[selected].y = py(value).clamp(rect.top(), rect.bottom());
-        painter.add(eframe::egui::Shape::line(
-            points.clone(),
-            Stroke::new(1.8_f32, MINT),
-        ));
-        if rect.width() / points.len() as f32 >= 5.0 {
-            for &point in &points {
-                painter.circle_filled(point, 2.2, MINT);
-            }
-        }
+        let show_points = rect.width() / points.len() as f32 >= style::MAPPED_POINT_SPACING;
+        paint_curve(&painter, &points, show_points);
         if let Some(drag) = drag.filter(|drag| drag.released) {
             return Some(CurveAction::SetValue(drag.value));
         }
         response
             .interact_pointer_pos()
-            .filter(|pointer| response.clicked() && rect.expand(6.0).contains(*pointer))
+            .filter(|pointer| {
+                response.clicked() && rect.expand(style::MAPPED_CLICK_MARGIN).contains(*pointer)
+            })
             .and_then(|pointer| {
                 points
                     .iter()

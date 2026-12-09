@@ -1,9 +1,11 @@
 use super::cells::{CellRange, Cursor};
-use super::curve_plot::{drag_point, draw_y_axis};
+use super::curve_plot::{allocate_plot, drag_point, draw_y_axis, paint_curve};
 use super::table;
 use crate::ui::Selection;
-use crate::ui::theme::{self, BG, LINE, MINT, MUTED};
-use eframe::egui::{self, Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
+use crate::ui::style::{BORDER, CAPTION_TEXT, plot as style};
+use crate::ui::style::{LINE, MUTED};
+use crate::ui::theme;
+use eframe::egui::{self, Align2, FontId, Pos2, Stroke, Ui, pos2};
 use janvar_editor::firmware::{Image, Parameter, idle_temperature};
 
 pub fn show(
@@ -44,7 +46,6 @@ pub fn show(
     }
     if !show_graph {
         let (min, max) = theme::value_range(&values);
-        ui.add_space(6.0);
         table::legend(ui, Parameter::Idle, min, max);
     }
     Ok(selection)
@@ -59,23 +60,19 @@ fn show_plot(
     let parameter = Parameter::Idle;
     let count = values.len();
     let (min, max) = theme::value_range(values);
-    let padding = ((max - min) * 0.10).max(50.0);
-    let size = vec2(
-        ui.available_width(),
-        (ui.available_height() - 102.0).clamp(200.0, 400.0),
-    );
-    let (response, painter) = ui.allocate_painter(size, Sense::click());
-    painter.rect_filled(response.rect, 7, BG);
-    let plot = eframe::egui::Rect::from_min_max(
-        response.rect.min + vec2(0.0, 32.0),
-        response.rect.max - vec2(24.0, 39.0),
-    );
+    let padding = ((max - min) * style::IDLE_Y_PADDING_RATIO).max(style::IDLE_Y_MIN_PADDING);
+    let (response, painter, plot) = allocate_plot(ui, style::IDLE_LAYOUT);
     let bounds = (min - padding, max + padding);
     let plot = draw_y_axis(
         &painter,
         plot,
         bounds,
-        (0..=5).map(|i| egui::lerp(bounds.0..=bounds.1, f64::from(i) / 5.0)),
+        (0..=style::IDLE_Y_INTERVALS).map(|i| {
+            egui::lerp(
+                bounds.0..=bounds.1,
+                f64::from(i) / f64::from(style::IDLE_Y_INTERVALS),
+            )
+        }),
         parameter.spec().unit,
     );
     if !plot.is_positive() {
@@ -90,15 +87,12 @@ fn show_plot(
             ),
         )
     };
-    let small = FontId::monospace(11.0);
-    for i in [0, 8, 16, 24, 32, 38] {
+    let small = FontId::monospace(CAPTION_TEXT);
+    for i in style::IDLE_X_TICKS {
         let x = to_screen(i, min).x;
-        painter.line_segment(
-            [pos2(x, plot.top()), pos2(x, plot.bottom())],
-            Stroke::new(1.0_f32, LINE),
-        );
+        painter.vline(x, plot.y_range(), Stroke::new(BORDER, LINE));
         painter.text(
-            pos2(x, plot.bottom() + 14.0),
+            pos2(x, plot.bottom() + style::IDLE_X_TICK_OFFSET),
             Align2::CENTER_CENTER,
             idle_temperature(i).expect("idle node"),
             small.clone(),
@@ -106,7 +100,7 @@ fn show_plot(
         );
     }
     painter.text(
-        response.rect.right_bottom() - vec2(11.0, 12.0),
+        response.rect.right_bottom() - style::IDLE_X_UNIT_INSET,
         Align2::RIGHT_BOTTOM,
         "°C",
         small,
@@ -144,15 +138,12 @@ fn show_plot(
             .y
             .clamp(plot.top(), plot.bottom());
     }
-    painter.add(Shape::line(points.clone(), Stroke::new(2.3_f32, MINT)));
-    for &point in &points {
-        painter.circle_filled(point, 2.6, MINT);
-    }
+    paint_curve(&painter, &points, true);
 
     let selection = response
         .interact_pointer_pos()
         .filter(|_| response.clicked() || response.double_clicked())
-        .filter(|position| plot.expand(10.0).contains(*position))
+        .filter(|position| plot.expand(style::IDLE_CLICK_MARGIN).contains(*position))
         .map(|position| Selection::Cell {
             index: (((position.x - plot.left()) / plot.width()) * (values.len() - 1) as f32)
                 .round()

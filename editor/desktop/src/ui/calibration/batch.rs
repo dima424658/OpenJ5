@@ -1,3 +1,4 @@
+use crate::ui::style;
 use eframe::egui::{self, Ui};
 use janvar_editor::firmware::Batch;
 
@@ -7,7 +8,7 @@ pub fn show(ui: &mut Ui, input: &mut String, unit: &str) -> Option<Batch> {
         ui.add(
             egui::TextEdit::singleline(input)
                 .hint_text("Значение")
-                .desired_width(100.0),
+                .desired_width(style::VALUE_INPUT_WIDTH),
         );
         let set_hint = if unit.is_empty() {
             "Задать всем точкам это значение".to_owned()

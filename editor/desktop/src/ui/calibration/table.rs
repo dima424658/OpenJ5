@@ -1,7 +1,11 @@
 use super::cells::{self, Cursor};
 use super::labels;
 use crate::ui::Selection;
-use crate::ui::theme::{self, BG, CARD, LINE, MUTED, PANEL, SELECTED_CELL, TEXT};
+use crate::ui::style::{BG, CARD, LINE, MUTED, PANEL, SELECTED_CELL, TEXT};
+use crate::ui::style::{
+    BORDER, CAPTION_TEXT, CONTROL_HEIGHT, GAP_COMPACT, GAP_SECTION, PANEL_RADIUS, table as style,
+};
+use crate::ui::theme;
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     pos2, vec2,
@@ -12,12 +16,15 @@ pub fn number_cell(ui: &mut Ui, value: f64, fill: Color32, width: f32) -> egui::
     let text = RichText::new(labels::format_table_value(value))
         .monospace()
         .color(BG);
-    ui.add_sized([width, 25.0], egui::Button::new(text).fill(fill).truncate())
-        .on_hover_text(value.to_string())
+    ui.add_sized(
+        [width, CONTROL_HEIGHT],
+        egui::Button::new(text).fill(fill).truncate(),
+    )
+    .on_hover_text(value.to_string())
 }
 
 pub fn axis_cell(ui: &mut Ui, label: &str, active: bool, width: f32) {
-    let (slot, _) = ui.allocate_exact_size(vec2(width, 25.0), Sense::hover());
+    let (slot, _) = ui.allocate_exact_size(vec2(width, CONTROL_HEIGHT), Sense::hover());
     paint_axis(ui.painter(), slot, label, active);
 }
 
@@ -50,37 +57,61 @@ pub(super) fn paint_cell(
     fill: Color32,
     color: Color32,
 ) {
-    painter.rect_filled(slot.shrink(1.0), 2, fill);
+    painter.rect_filled(slot.shrink(style::CELL_INSET), style::CELL_RADIUS, fill);
     painter.text(
         slot.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::monospace(12.0),
+        FontId::monospace(CAPTION_TEXT),
         color,
     );
 }
 
-pub fn paint_grid_focus(painter: &Painter, response: &egui::Response, current: bool, axis: bool) {
+pub(super) fn grid_cell(
+    painter: &Painter,
+    response: &egui::Response,
+    current: bool,
+    in_range: bool,
+    reveal_selected: bool,
+    on_selected_axis: bool,
+    label: impl Fn() -> String,
+) -> bool {
+    let activated = cells::grid_cell(
+        response,
+        current,
+        in_range || current,
+        current && reveal_selected,
+        label,
+    );
+    paint_grid_focus(painter, response, current, on_selected_axis);
+    activated
+}
+
+pub(super) fn range_fill(in_range: bool, heat_color: Color32) -> Color32 {
+    if in_range { SELECTED_CELL } else { heat_color }
+}
+
+fn paint_grid_focus(painter: &Painter, response: &egui::Response, current: bool, axis: bool) {
     let focused = current || response.has_focus();
     if focused || response.hovered() {
         painter.rect_stroke(
-            response.rect.shrink(0.5),
-            2,
-            Stroke::new(2.0_f32, if focused { TEXT } else { BG }),
+            response.rect.shrink(style::FOCUS_INSET),
+            style::CELL_RADIUS,
+            Stroke::new(style::FOCUS_BORDER, if focused { TEXT } else { BG }),
             StrokeKind::Inside,
         );
     } else if axis {
         painter.rect_stroke(
-            response.rect.shrink(1.0),
-            2,
-            Stroke::new(1.0_f32, LINE),
+            response.rect.shrink(style::CELL_INSET),
+            style::CELL_RADIUS,
+            Stroke::new(BORDER, LINE),
             StrokeKind::Inside,
         );
     }
 }
 
 pub fn axis_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
-    let font = FontId::monospace(12.0);
+    let font = FontId::monospace(CAPTION_TEXT);
     let padding = 2.0 * ui.spacing().button_padding.x;
     labels
         .into_iter()
@@ -91,7 +122,7 @@ pub fn axis_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32
                 .x
                 + padding
         })
-        .fold(41.0, f32::max)
+        .fold(style::MIN_CELL_WIDTH, f32::max)
         .ceil()
 }
 
@@ -110,7 +141,7 @@ pub fn axis_captions(ui: &mut Ui, [x, y]: [Option<&str>; 2]) {
             ui.label(theme::caption(y));
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(GAP_COMPACT);
 }
 
 pub fn axis_label(image: &Image, parameter: Parameter, row: usize) -> String {
@@ -150,18 +181,22 @@ pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) ->
     egui::ScrollArea::both()
         .id_salt(parameter.spec().address)
         .auto_shrink([true, true])
-        .max_height((ui.available_height() - 55.0).max(120.0))
+        .max_height(
+            (ui.available_height() - style::KNOWN_GRID_RESERVE).max(style::KNOWN_GRID_MIN_HEIGHT),
+        )
         .show(ui, |ui| {
             let mut drag = cells::GridDrag::new(ui);
-            let axis = 49.0;
-            let cell = ((ui.available_width() - axis) / cols as f32).max(41.0);
-            let row_height = ((ui.available_height() - 28.0) / (rows + 1) as f32).clamp(24.0, 31.0);
+            let axis = style::MIN_AXIS_WIDTH;
+            let cell = ((ui.available_width() - axis) / cols as f32).max(style::MIN_CELL_WIDTH);
+            let row_height = ((ui.available_height() - style::KNOWN_ROW_RESERVE)
+                / (rows + 1) as f32)
+                .clamp(CONTROL_HEIGHT, style::MAX_ROW_HEIGHT);
             let (rect, painter) = ui.allocate_painter(
                 vec2(axis + cell * cols as f32, row_height * (rows + 1) as f32),
                 Sense::hover(),
             );
             let origin = rect.rect.min;
-            painter.rect_filled(rect.rect, 5, CARD);
+            painter.rect_filled(rect.rect, PANEL_RADIUS, CARD);
             paint_axis(
                 &painter,
                 Rect::from_min_size(origin, vec2(axis, row_height)),
@@ -197,21 +232,23 @@ pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) ->
                     let active = cursor
                         .range
                         .is_some_and(|range| range.contains(index, cols));
-                    let fill = if active {
-                        SELECTED_CELL
-                    } else {
-                        theme::heat(theme::normalize(values[index], min, max))
-                    };
+                    let fill = range_fill(
+                        active,
+                        theme::heat(theme::normalize(values[index], min, max)),
+                    );
                     let rpm = image.rpm(column).expect("RPM column");
                     let load = axis_label(image, parameter, row);
                     let value = labels::format_value(parameter, values[index]);
                     paint_cell(&painter, slot, &value, fill, BG);
                     let current = index == cursor.index;
-                    let activated = cells::grid_cell(
+                    let activated = grid_cell(
+                        &painter,
                         &response,
                         current,
-                        active || current,
-                        current && reveal_selected,
+                        active,
+                        reveal_selected,
+                        axes.as_ref()
+                            .is_some_and(|[x, y]| x.contains(&column) || y.contains(&row)),
                         || {
                             format!(
                                 "{rpm} об/мин, {load} мг/цикл, {value} {}",
@@ -219,16 +256,13 @@ pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) ->
                             )
                         },
                     );
-                    paint_grid_focus(
-                        &painter,
-                        &response,
-                        current,
-                        axes.as_ref()
-                            .is_some_and(|[x, y]| x.contains(&column) || y.contains(&row)),
-                    );
                     let info = crate::ui::reading(image, parameter, index);
                     if info.raw != info.saved_raw {
-                        painter.circle_filled(slot.right_top() + vec2(-5.0, 5.0), 2.2, BG);
+                        painter.circle_filled(
+                            slot.right_top() + style::CHANGE_DOT_OFFSET,
+                            style::CHANGE_DOT_RADIUS,
+                            BG,
+                        );
                     }
                     let double_click = response.double_clicked();
                     if activated || double_click {
@@ -243,7 +277,6 @@ pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) ->
             selection = drag.finish(ui, cursor).or(selection);
         });
 
-    ui.add_space(6.0);
     legend(ui, parameter, min, max);
     selection
 }
@@ -260,16 +293,26 @@ pub fn legend(ui: &mut Ui, parameter: Parameter, min: f64, max: f64) {
 }
 
 pub fn value_legend(ui: &mut Ui, [min, max]: [String; 2], unit: &str) {
+    ui.add_space(GAP_SECTION);
     ui.horizontal(|ui| {
         ui.label(theme::caption(min));
-        let (response, painter) = ui.allocate_painter(vec2(124.0, 10.0), Sense::hover());
-        for index in 0..32 {
-            let left = response.rect.left() + response.rect.width() * index as f32 / 32.0;
+        let (response, painter) = ui.allocate_painter(style::LEGEND_SIZE, Sense::hover());
+        for index in 0..style::LEGEND_SEGMENTS {
+            let left = response.rect.left()
+                + response.rect.width() * index as f32 / style::LEGEND_SEGMENTS as f32;
             let piece = Rect::from_min_size(
                 Pos2::new(left, response.rect.top()),
-                vec2(response.rect.width() / 32.0 + 0.1, 10.0),
+                vec2(
+                    response.rect.width() / style::LEGEND_SEGMENTS as f32
+                        + style::LEGEND_SEGMENT_OVERLAP,
+                    style::LEGEND_SIZE.y,
+                ),
             );
-            painter.rect_filled(piece, 0, theme::heat(index as f32 / 31.0));
+            painter.rect_filled(
+                piece,
+                0,
+                theme::heat(index as f32 / (style::LEGEND_SEGMENTS - 1) as f32),
+            );
         }
         ui.label(theme::caption(format!("{max} {unit}").trim_end()));
     });

@@ -1,4 +1,5 @@
-use crate::ui::theme::{self, ACCENT};
+use crate::ui::style::{self, ACCENT};
+use crate::ui::theme;
 use eframe::egui::{self, RichText, Ui};
 use janvar_editor::firmware::{Image, PassportField};
 
@@ -15,16 +16,16 @@ impl Passport {
     }
 
     pub fn show(&mut self, ui: &mut Ui, image: &mut Image) -> Result<(), String> {
-        ui.label(RichText::new("Паспорт прошивки").size(24.0).strong());
+        ui.label(theme::title("Паспорт прошивки"));
         ui.label(theme::caption(
             "Идентификатор профиля BIN хранится в отдельном поле.",
         ));
-        ui.add_space(6.0);
+        ui.add_space(style::GAP_SECTION);
 
         egui::ScrollArea::horizontal()
             .show(ui, |ui| {
                 egui::Grid::new("passport fields")
-                    .spacing([12.0, 9.0])
+                    .spacing(style::PASSPORT_GRID_SPACING)
                     .show(ui, |ui| {
                         for (input, field) in self.input.iter_mut().zip(PassportField::ALL) {
                             let mut title = RichText::new(title(field));
@@ -36,7 +37,7 @@ impl Passport {
                                 let response = ui
                                     .add(
                                         egui::TextEdit::singleline(input)
-                                            .min_size(egui::vec2(180.0, 0.0))
+                                            .min_size(style::PASSPORT_INPUT_SIZE)
                                             .font(egui::TextStyle::Monospace),
                                     )
                                     .labelled_by(label.id);

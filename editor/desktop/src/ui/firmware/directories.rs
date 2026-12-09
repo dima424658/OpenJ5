@@ -1,4 +1,5 @@
 use super::files::parent_dir;
+use crate::ui::style;
 use crate::ui::theme;
 use eframe::{Storage, egui};
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ impl Directories {
 
     pub(in crate::ui) fn show(&mut self, context: &egui::Context) -> bool {
         let dialog = egui::Modal::new(egui::Id::unique("editor-directories")).show(context, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(style::DIALOG_WIDTH);
             ui.heading("Каталоги");
             for (label, directory, last) in [
                 ("Прошивки", &mut self.firmware, &mut self.last_firmware),

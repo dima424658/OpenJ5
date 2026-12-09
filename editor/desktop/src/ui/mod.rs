@@ -3,6 +3,7 @@ mod chrome;
 mod firmware;
 mod menu;
 mod navigation;
+pub(crate) mod style;
 mod theme;
 
 use self::calibration::{
@@ -14,9 +15,9 @@ use self::calibration::{
 };
 use self::firmware::{directories, links, passport, programming};
 use self::navigation::{Navigation, Target};
-use self::theme::{ACCENT, BG, MUTED, PANEL};
+use self::style::{ACCENT, BG, MUTED, PANEL};
 use crate::demo;
-use eframe::egui::{self, Key, Margin, Modifiers, RichText};
+use eframe::egui::{self, Key, Modifiers, RichText};
 use janvar_editor::firmware::{CalibrationKind, Image, Parameter, PassportField, Reading};
 use janvar_editor::j5::{Catalog, Flag};
 use std::collections::BTreeSet;
@@ -222,23 +223,23 @@ impl Editor {
         let Some(parameter) = self.parameter() else {
             return;
         };
+        let index = self.cursor.index;
+        let set = |image: &mut Image, value: Result<f64, String>| {
+            value.and_then(|value| {
+                image
+                    .set(parameter, index, value)
+                    .map_err(|error| error.to_string())
+            })
+        };
         let result = match action {
-            ValueAction::Apply => parse_value(&self.input).and_then(|value| {
-                self.image
-                    .set(parameter, self.cursor.index, value)
-                    .map_err(|error| error.to_string())
-            }),
+            ValueAction::Apply => set(&mut self.image, parse_value(&self.input)),
             ValueAction::Nudge(delta) => {
-                let value = current(&self.image, parameter, self.cursor.index) + delta;
-                self.image
-                    .set(parameter, self.cursor.index, value)
-                    .map_err(|error| error.to_string())
+                let value = current(&self.image, parameter, index) + delta;
+                set(&mut self.image, Ok(value))
             }
             ValueAction::Restore => {
-                let value = reading(&self.image, parameter, self.cursor.index).saved_value;
-                self.image
-                    .set(parameter, self.cursor.index, value)
-                    .map_err(|error| error.to_string())
+                let value = reading(&self.image, parameter, index).saved_value;
+                set(&mut self.image, Ok(value))
             }
             ValueAction::Batch(operation) => parse_value(&self.batch_input).and_then(|value| {
                 self.image
@@ -257,18 +258,20 @@ impl Editor {
 
     fn undo(&mut self) {
         if self.image.undo() {
-            self.passport.sync(&self.image);
-            self.mapped.reset();
-            self.reset_input();
+            self.sync_editors();
         }
     }
 
     fn redo(&mut self) {
         if self.image.redo() {
-            self.passport.sync(&self.image);
-            self.mapped.reset();
-            self.reset_input();
+            self.sync_editors();
         }
+    }
+
+    fn sync_editors(&mut self) {
+        self.passport.sync(&self.image);
+        self.mapped.reset();
+        self.reset_input();
     }
 
     fn dirty(&self) -> bool {
@@ -481,14 +484,10 @@ impl Editor {
             self.map_picker_prompt(ui);
             return;
         };
-        ui.add_space(3.0);
+        ui.add_space(style::GAP_COMPACT);
         ui.label(theme::caption(labels::entry_path(entry).join("  /  ")));
-        ui.label(
-            RichText::new(labels::entry_title(entry))
-                .size(24.0)
-                .strong(),
-        );
-        ui.add_space(7.0);
+        ui.label(theme::title(labels::entry_title(entry)));
+        ui.add_space(style::GAP_SECTION);
 
         let selection = match self.parameter() {
             Some(parameter @ Parameter::Ignition) => {
@@ -568,7 +567,7 @@ impl Editor {
     }
 
     fn changes(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Несохранённые правки").size(24.0).strong());
+        ui.label(theme::title("Несохранённые правки"));
         if !self.dirty() {
             ui.label(theme::caption("Нет изменений"));
             return;
@@ -592,7 +591,7 @@ impl Editor {
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("changes table")
                 .striped(true)
-                .spacing([15.0, 5.0])
+                .spacing(style::DETAILS_GRID_SPACING)
                 .show(ui, |ui| {
                     for name in ["Калибровка", "Адрес", "Сохранено", "Текущее"]
                     {
@@ -674,9 +673,9 @@ impl Editor {
         chrome::footer(self, root);
 
         egui::Panel::left("calibrations")
-            .default_size(230.0)
-            .size_range(180.0..=330.0)
-            .frame(theme::panel(PANEL, Margin::same(13)))
+            .default_size(style::NAVIGATION_WIDTH)
+            .size_range(style::NAVIGATION_WIDTH_RANGE)
+            .frame(theme::panel(PANEL, style::PANEL_MARGIN))
             .show(root, |ui| {
                 ui.set_min_width(ui.available_width());
                 let selected = if self.view == View::Passport {
@@ -699,9 +698,9 @@ impl Editor {
                 .is_some_and(|entry| entry.flags.is_empty())
         {
             egui::Panel::right("inspector")
-                .default_size(264.0)
-                .size_range(235.0..=350.0)
-                .frame(theme::panel(PANEL, Margin::same(14)))
+                .default_size(style::INSPECTOR_WIDTH)
+                .size_range(style::INSPECTOR_WIDTH_RANGE)
+                .frame(theme::panel(PANEL, style::PANEL_MARGIN))
                 .show(root, |ui| {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -736,7 +735,7 @@ impl Editor {
         }
 
         egui::CentralPanel::default()
-            .frame(theme::panel(BG, Margin::same(15)))
+            .frame(theme::panel(BG, style::PANEL_MARGIN))
             .show(root, |ui| self.workbench(ui));
         self.handle_actions(context);
         if self.directories_dialog {
@@ -1148,9 +1147,11 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.pos + text.galley.size() * 0.5 + egui::vec2(0.0, 28.0))
-                    }
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(
+                        text.pos
+                            + text.galley.size() * 0.5
+                            + egui::vec2(0.0, style::CONTROL_HEIGHT),
+                    ),
                     _ => None,
                 })
                 .unwrap()
@@ -1318,14 +1319,15 @@ mod tests {
         assert!(editor.view == View::Graph);
         assert!(!output.shapes.iter().any(|shape| matches!(
             &shape.shape,
-            egui::Shape::Circle(circle) if circle.fill == theme::SELECTED_CELL
+            egui::Shape::Circle(circle) if circle.fill == style::SELECTED_CELL
         )));
         let point = output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Circle(circle)
-                    if circle.fill == theme::MINT && circle.radius == 2.2 =>
+                    if circle.fill == style::MINT
+                        && circle.radius == style::plot::CURVE_POINT_RADIUS =>
                 {
                     Some(circle.center)
                 }

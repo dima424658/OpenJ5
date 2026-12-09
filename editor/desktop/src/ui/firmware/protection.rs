@@ -1,21 +1,22 @@
 use crate::ui::Editor;
 use crate::ui::calibration::labels;
-use crate::ui::theme::{self, ACCENT, MINT};
+use crate::ui::style::{self, ACCENT, MINT};
+use crate::ui::theme;
 use eframe::egui::{RichText, Ui};
 use janvar_editor::firmware::RomMode;
 
 impl Editor {
     pub(in crate::ui) fn rom_control(&mut self, ui: &mut Ui) {
-        ui.add_space(3.0);
-        ui.label(RichText::new("Защита калибровок").size(24.0).strong());
+        ui.add_space(style::GAP_COMPACT);
+        ui.label(theme::title("Защита калибровок"));
         ui.label(theme::caption("Диагностика P0601 · изменения в BIN"));
-        ui.add_space(6.0);
+        ui.add_space(style::GAP_SECTION);
         let mode = self.image.rom_mode();
         theme::card(ui, |ui| {
             let color = if mode == RomMode::Stock { MINT } else { ACCENT };
             ui.label(
                 RichText::new(labels::rom_title(mode))
-                    .size(21.0)
+                    .size(style::TITLE_TEXT)
                     .strong()
                     .color(color),
             );
@@ -50,7 +51,7 @@ impl Editor {
                 }
             }
         });
-        ui.add_space(7.0);
+        ui.add_space(style::GAP_SECTION);
         ui.label(theme::caption(
             "Защита от считывания · состояние по BIN не определено",
         ));

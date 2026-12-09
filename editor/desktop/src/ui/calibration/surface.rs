@@ -1,8 +1,10 @@
 use super::table;
 use crate::ui::Selection;
-use crate::ui::theme::{self, BG, LINE, SELECTED_CELL};
+use crate::ui::style::{BG, LINE, SELECTED_CELL};
+use crate::ui::style::{BORDER, CAPTION_TEXT, PANEL_RADIUS, surface as style};
+use crate::ui::theme;
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
-use eframe::egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, vec2};
+use eframe::egui::{Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, vec2};
 use janvar_editor::firmware::{Image, Parameter};
 
 pub struct Surface {
@@ -13,8 +15,8 @@ pub struct Surface {
 impl Default for Surface {
     fn default() -> Self {
         Self {
-            azimuth: -0.55,
-            elevation: 0.64,
+            azimuth: style::INITIAL_AZIMUTH,
+            elevation: style::INITIAL_ELEVATION,
         }
     }
 }
@@ -48,12 +50,15 @@ impl Surface {
         parameter: Parameter,
         selected: usize,
     ) -> Option<Selection> {
+        let [columns, rows] = *parameter.spec().shape else {
+            return None;
+        };
         let values: Vec<_> = (0..parameter.count())
             .map(|index| crate::ui::current(image, parameter, index))
             .collect();
         let selection = self.show_values(
             ui,
-            [16, 16],
+            [columns, rows],
             &values,
             selected,
             [
@@ -89,55 +94,74 @@ impl Surface {
         let (min, max) = theme::value_range(values);
         let dimensions = vec2(
             ui.available_width(),
-            (ui.available_height() - 40.0).clamp(230.0, 540.0),
+            (ui.available_height() - style::HEIGHT_RESERVE).clamp(style::HEIGHT.0, style::HEIGHT.1),
         );
         let (response, painter) = ui.allocate_painter(dimensions, Sense::click_and_drag());
         if response.dragged() {
             let motion = response.drag_delta();
-            self.azimuth += motion.x * 0.009;
-            self.elevation = (self.elevation - motion.y * 0.008).clamp(0.19, 1.48);
+            self.azimuth += motion.x * style::AZIMUTH_PER_PIXEL;
+            self.elevation = (self.elevation - motion.y * style::ELEVATION_PER_PIXEL)
+                .clamp(style::ELEVATION_RANGE.0, style::ELEVATION_RANGE.1);
         }
-        painter.rect_filled(response.rect, 7, BG);
+        painter.rect_filled(response.rect, PANEL_RADIUS, BG);
         let project = Projector {
-            center: response.rect.center() + vec2(0.0, dimensions.y * 0.12),
-            scale: (dimensions.x * 0.64).min(dimensions.y * 0.73),
+            center: response.rect.center() + vec2(0.0, dimensions.y * style::CENTER_OFFSET_RATIO),
+            scale: (dimensions.x * style::WIDTH_SCALE).min(dimensions.y * style::HEIGHT_SCALE),
             azimuth: self.azimuth.sin_cos(),
             elevation: self.elevation.sin_cos(),
         };
-        for n in 0..=5 {
-            let tick = n as f32 / 5.0 - 0.5;
+        for n in 0..=style::GRID_INTERVALS {
+            let tick = n as f32 / style::GRID_INTERVALS as f32 - style::BASE_HALF_WIDTH;
             for (a, b) in [
                 (
-                    project.point(tick, -0.5, 0.0),
-                    project.point(tick, 0.5, 0.0),
+                    project.point(tick, -style::BASE_HALF_WIDTH, 0.0),
+                    project.point(tick, style::BASE_HALF_WIDTH, 0.0),
                 ),
                 (
-                    project.point(-0.5, tick, 0.0),
-                    project.point(0.5, tick, 0.0),
+                    project.point(-style::BASE_HALF_WIDTH, tick, 0.0),
+                    project.point(style::BASE_HALF_WIDTH, tick, 0.0),
                 ),
             ] {
-                painter.line_segment([a.0, b.0], Stroke::new(1.0_f32, LINE));
+                painter.line_segment([a.0, b.0], Stroke::new(BORDER, LINE));
             }
         }
-        let origin = project.point(-0.5, -0.5, 0.0).0;
+        let origin = project
+            .point(-style::BASE_HALF_WIDTH, -style::BASE_HALF_WIDTH, 0.0)
+            .0;
         let axis_lines = [
             (
                 "X",
-                project.point(0.5, -0.5, 0.0).0,
-                project.point(0.0, -0.62, 0.0).0,
-                Color32::from_rgb(245, 125, 124),
+                project
+                    .point(style::BASE_HALF_WIDTH, -style::BASE_HALF_WIDTH, 0.0)
+                    .0,
+                project.point(0.0, style::FLOOR_LABEL_OFFSET, 0.0).0,
+                style::X_COLOR,
             ),
             (
                 "Y",
-                project.point(-0.5, 0.5, 0.0).0,
-                project.point(-0.62, 0.0, 0.0).0,
-                Color32::from_rgb(123, 212, 143),
+                project
+                    .point(-style::BASE_HALF_WIDTH, style::BASE_HALF_WIDTH, 0.0)
+                    .0,
+                project.point(style::FLOOR_LABEL_OFFSET, 0.0, 0.0).0,
+                style::Y_COLOR,
             ),
             (
                 "Z",
-                project.point(-0.5, -0.5, 0.64).0,
-                project.point(-0.5, -0.5, 0.69).0,
-                Color32::from_rgb(100, 174, 248),
+                project
+                    .point(
+                        -style::BASE_HALF_WIDTH,
+                        -style::BASE_HALF_WIDTH,
+                        style::Z_AXIS_HEIGHT,
+                    )
+                    .0,
+                project
+                    .point(
+                        -style::BASE_HALF_WIDTH,
+                        -style::BASE_HALF_WIDTH,
+                        style::Z_LABEL_HEIGHT,
+                    )
+                    .0,
+                SELECTED_CELL,
             ),
         ];
         let nodes: Vec<_> = values
@@ -180,21 +204,21 @@ impl Surface {
             let outline = corners.map(|corner| nodes[corner].0);
             painter.add(Shape::closed_line(
                 outline.to_vec(),
-                Stroke::new(0.6_f32, Color32::from_black_alpha(65)),
+                Stroke::new(style::MESH_BORDER, style::MESH_LINE),
             ));
         }
         for &(_, end, _, _) in &axis_lines {
-            painter.line_segment([origin, end], Stroke::new(3.0_f32, BG));
+            painter.line_segment([origin, end], Stroke::new(style::AXIS_OUTLINE, BG));
         }
         for &(_, end, _, color) in &axis_lines {
-            painter.line_segment([origin, end], Stroke::new(1.5_f32, color));
+            painter.line_segment([origin, end], Stroke::new(style::OVERLAY_LINE_WIDTH, color));
         }
         let click = response.clicked() || response.double_clicked();
         let picked = response
             .interact_pointer_pos()
             .filter(|_| click)
             .and_then(|pointer| hit_node(nodes.iter().map(|node| node.0), pointer));
-        let axis_font = FontId::proportional(12.0);
+        let axis_font = FontId::proportional(CAPTION_TEXT);
         for ((axis, _, pos, color), name) in axis_lines.into_iter().zip(axes) {
             let label = if name.is_empty() {
                 axis.to_owned()
@@ -203,11 +227,20 @@ impl Surface {
             };
             let galley = painter.layout_no_wrap(label, axis_font.clone(), color);
             let rect = Align2::CENTER_CENTER.anchor_size(pos, galley.size());
-            painter.rect_filled(rect.expand2(vec2(3.0, 1.0)), 2, BG);
+            painter.rect_filled(
+                rect.expand2(style::AXIS_LABEL_PADDING),
+                style::AXIS_LABEL_RADIUS,
+                BG,
+            );
             painter.galley(rect.min, galley, color);
         }
         if let Some(&(point, _, _)) = nodes.get(picked.unwrap_or(selected)) {
-            painter.circle(point, 5.0, SELECTED_CELL, Stroke::new(1.5_f32, BG));
+            painter.circle(
+                point,
+                style::SELECTED_POINT_RADIUS,
+                SELECTED_CELL,
+                Stroke::new(style::OVERLAY_LINE_WIDTH, BG),
+            );
         }
         picked.map(|index| Selection::Cell {
             index,
@@ -223,9 +256,9 @@ fn node_position(
     height: f32,
 ) -> (Pos2, f32) {
     projector.point(
-        (index % columns) as f32 / (columns - 1).max(1) as f32 - 0.5,
-        (index / columns) as f32 / (rows - 1).max(1) as f32 - 0.5,
-        0.07 + 0.55 * height,
+        (index % columns) as f32 / (columns - 1).max(1) as f32 - style::BASE_HALF_WIDTH,
+        (index / columns) as f32 / (rows - 1).max(1) as f32 - style::BASE_HALF_WIDTH,
+        style::NODE_BASE_HEIGHT + style::NODE_HEIGHT_SCALE * height,
     )
 }
 
@@ -234,7 +267,7 @@ fn hit_node(positions: impl Iterator<Item = Pos2>, pointer: Pos2) -> Option<usiz
         .enumerate()
         .map(|(index, point)| (index, point.distance_sq(pointer)))
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (distance <= 225.0).then_some(index)
+    (distance <= style::HIT_RADIUS.powi(2)).then_some(index)
 }
 
 #[cfg(test)]

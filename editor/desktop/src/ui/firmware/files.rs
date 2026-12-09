@@ -1,6 +1,7 @@
 use super::links;
 use crate::demo;
-use crate::ui::theme::{self, DANGER};
+use crate::ui::style::{self, DANGER};
+use crate::ui::theme;
 use crate::ui::{Editor, FileAction};
 use eframe::egui;
 use janvar_editor::firmware::{self, SaveMode};
@@ -311,7 +312,7 @@ impl Editor {
         if self.confirm.is_some() {
             let answer =
                 egui::Modal::new(egui::Id::unique("discard unsaved changes")).show(context, |ui| {
-                    ui.set_max_width(380.0);
+                    ui.set_max_width(style::DIALOG_WIDTH);
                     ui.heading("Несохранённые изменения");
                     ui.label("При продолжении правки текущего BIN будут потеряны.");
                     ui.horizontal(|ui| {
@@ -339,7 +340,7 @@ impl Editor {
         }
         if let Some(error) = &self.error {
             let dialog = egui::Modal::new(egui::Id::unique("editor error")).show(context, |ui| {
-                ui.set_max_width(400.0);
+                ui.set_max_width(style::DIALOG_WIDTH);
                 ui.colored_label(DANGER, error);
                 ui.button("Закрыть").clicked()
             });

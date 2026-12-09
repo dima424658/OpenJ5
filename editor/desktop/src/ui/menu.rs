@@ -1,3 +1,4 @@
+use crate::ui::style;
 #[cfg(target_os = "macos")]
 mod native;
 
@@ -5,7 +6,7 @@ mod native;
 pub(super) use native::NativeMenu;
 
 use super::{Editor, FileAction, View, programming, theme};
-use eframe::egui::{self, Key, KeyboardShortcut, Margin, Modifiers};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use janvar_editor::firmware::CalibrationKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +229,7 @@ pub(super) fn show(editor: &mut Editor, root: &mut egui::Ui) {
     }
 
     egui::Panel::top("application menu")
-        .frame(theme::panel(theme::PANEL, Margin::symmetric(12, 3)))
+        .frame(theme::panel(style::PANEL, style::MENU_MARGIN))
         .show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &(label, commands) in GROUPS {

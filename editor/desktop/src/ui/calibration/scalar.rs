@@ -1,6 +1,7 @@
 use super::labels;
 use super::table;
-use crate::ui::theme::{self, ACCENT, SELECTED_CELL};
+use crate::ui::style::{self, ACCENT, SELECTED_CELL};
+use crate::ui::theme;
 use eframe::egui::{self, Ui};
 use janvar_editor::firmware::{Image, Parameter};
 
@@ -10,7 +11,7 @@ pub fn show(ui: &mut Ui, value: f64, unit: &str, selected: bool) -> egui::Respon
     } else {
         theme::heat(0.5)
     };
-    let response = table::number_cell(ui, value, fill, 112.0);
+    let response = table::number_cell(ui, value, fill, style::table::SCALAR_WIDTH);
     if !unit.is_empty() {
         ui.label(theme::caption(unit));
     }
@@ -19,7 +20,7 @@ pub fn show(ui: &mut Ui, value: f64, unit: &str, selected: bool) -> egui::Respon
 
 pub fn fan_details(ui: &mut Ui, image: &Image, parameter: Parameter) -> Option<Parameter> {
     let spec = parameter.spec();
-    ui.add_space(6.0);
+    ui.add_space(style::GAP_SECTION);
     ui.label(theme::caption(format!(
         "Температура охлаждающей жидкости · диапазон {} … {} {} · шаг {}",
         spec.min, spec.max, spec.unit, spec.step

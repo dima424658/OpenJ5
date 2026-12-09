@@ -1,3 +1,4 @@
+use crate::ui::style;
 use crate::ui::{Editor, theme};
 use eframe::egui;
 use janvar_editor::lin::{LinkFile, j5_signature, parse_signature, signature_for_map};
@@ -205,7 +206,7 @@ impl Dialog {
             rows.dedup_by(|a, b| a.1.eq_ignore_ascii_case(b.1));
         }
         egui::ScrollArea::vertical()
-            .max_height(280.0)
+            .max_height(style::LINKS_LIST_HEIGHT)
             .show(ui, |ui| {
                 for (signature, map) in rows {
                     let key = format!("{signature:08X}");
@@ -284,7 +285,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
     };
     let edit = matches!(dialog.mode, Mode::Edit);
     let response = egui::Modal::new(egui::Id::unique("ctp-links")).show(ctx, |ui| {
-        ui.set_width(550.0);
+        ui.set_width(style::LINKS_DIALOG_WIDTH);
         ui.heading(if edit {
             "База калибровок"
         } else {
@@ -324,7 +325,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
             );
         }
         if let Some(error) = &dialog.error {
-            ui.colored_label(theme::DANGER, error);
+            ui.colored_label(style::DANGER, error);
         }
         ui.horizontal(|ui| {
             if ui.button("Закрыть").clicked() {

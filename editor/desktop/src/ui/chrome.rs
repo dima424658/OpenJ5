@@ -1,12 +1,14 @@
 use super::labels;
-use super::theme::{self, ACCENT, MINT, PANEL};
+use super::style::{ACCENT, MINT, PANEL};
+use super::theme;
 use super::{Editor, FileAction, View};
-use eframe::egui::{self, Margin, RichText, Ui};
+use crate::ui::style;
+use eframe::egui::{self, RichText, Ui};
 use janvar_editor::firmware::{CalibrationKind, Image};
 
 pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
     egui::Panel::bottom("status bar")
-        .frame(theme::panel(PANEL, Margin::symmetric(14, 6)))
+        .frame(theme::panel(PANEL, style::STATUS_MARGIN))
         .show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let valid = editor.image.checksums().iter().all(|sum| sum.valid());
@@ -19,7 +21,7 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
                 };
                 theme::status_dot(ui, color);
                 let status = ui
-                    .link(RichText::new(status).size(12.0).color(color))
+                    .link(RichText::new(status).size(style::CAPTION_TEXT).color(color))
                     .on_hover_text("Показать контрольные суммы");
                 egui::Popup::from_toggle_button_response(&status)
                     .align(egui::RectAlign::TOP_START)
@@ -69,7 +71,7 @@ fn checksums(ui: &mut Ui, image: &Image) {
     ui.heading("Контрольные суммы");
     egui::Grid::new("checksum values")
         .striped(true)
-        .spacing([12.0, 5.0])
+        .spacing(style::DETAILS_GRID_SPACING)
         .show(ui, |ui| {
             ui.label(theme::caption("Проверка"));
             ui.label(theme::caption("В BIN"));

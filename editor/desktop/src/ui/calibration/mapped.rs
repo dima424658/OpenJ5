@@ -4,7 +4,8 @@ use super::labels::{format_table_value, trim_decimal};
 use super::point_strip;
 use super::surface::Surface;
 use super::{inspector, scalar, table};
-use crate::ui::theme::{self, ACCENT, SELECTED_CELL};
+use crate::ui::style::{self, ACCENT};
+use crate::ui::theme;
 use eframe::egui::{self, Ui};
 use inspector::{CellDetails, ValueAction};
 use janvar_editor::firmware::{Image, MapCalibration, MappedError};
@@ -40,6 +41,12 @@ impl MappedEditor {
         self.target = Some((entry, cell));
         self.input.clear();
         context.memory_mut(|memory| memory.request_focus(egui::Id::unique(INPUT_ID)));
+    }
+
+    fn focus_cell(&mut self, ui: &Ui, target: (usize, usize), value: f64) {
+        self.target = Some(target);
+        self.input = value.to_string();
+        inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
     }
 
     pub fn show_value(
@@ -151,8 +158,7 @@ impl MappedEditor {
                 cursor.select(0, false);
             }
             if cell.double_clicked() && writable {
-                self.input = value.to_string();
-                inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
+                self.focus_cell(ui, (entry.offset, 0), value);
             }
             return Ok(());
         }
@@ -214,7 +220,7 @@ impl MappedEditor {
                 let bounds = if self.full_y_range || min == max {
                     calibration.value_bounds()
                 } else {
-                    let padding = (max - min) * 0.06;
+                    let padding = (max - min) * style::plot::MAPPED_Y_PADDING_RATIO;
                     (min - padding, max + padding)
                 };
                 let plot = CurvePlot {
@@ -276,13 +282,10 @@ impl MappedEditor {
                 if let Some(index) = selection.apply(cursor, extend)
                     && writable
                 {
-                    self.target = Some((entry.offset, index));
-                    self.input = values[index].to_string();
-                    inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
+                    self.focus_cell(ui, (entry.offset, index), values[index]);
                 }
             }
             if !show_graph {
-                ui.add_space(6.0);
                 table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
             }
             return Ok(());
@@ -298,7 +301,7 @@ impl MappedEditor {
             ui,
             std::iter::once("Y / X").chain(y_labels.iter().map(String::as_str)),
         )
-        .max(49.0);
+        .max(style::table::MIN_AXIS_WIDTH);
         let fit_width = (ui.available_width() - row_header_width) / columns as f32;
         let column_width =
             table::axis_width(ui, x_labels.iter().chain(&values_text).map(String::as_str))
@@ -311,11 +314,11 @@ impl MappedEditor {
         table::axis_captions(ui, captions.each_ref().map(|label| label.as_deref()));
         egui::ScrollArea::both()
             .id_salt(entry.offset)
-            .max_height((ui.available_height() - 38.0).max(0.0))
+            .max_height((ui.available_height() - style::table::MAPPED_GRID_RESERVE).max(0.0))
             .show(ui, |ui| {
                 let mut drag = cells::GridDrag::new(ui);
                 egui::Grid::new("mapped values")
-                    .spacing([0.0, 0.0])
+                    .spacing(egui::Vec2::ZERO)
                     .show(ui, |ui| {
                         table::axis_cell(ui, "Y / X", false, row_header_width);
                         for (column, label) in x_labels.iter().enumerate() {
@@ -331,52 +334,41 @@ impl MappedEditor {
                                 let value = values[index];
                                 let active =
                                     range.is_some_and(|range| range.contains(index, columns));
-                                let fill = if active {
-                                    SELECTED_CELL
-                                } else {
-                                    theme::heat(theme::normalize(value, min, max))
-                                };
+                                let fill = table::range_fill(
+                                    active,
+                                    theme::heat(theme::normalize(value, min, max)),
+                                );
                                 let value_text = &values_text[index];
                                 let response = table::grid_value_cell(
                                     ui,
                                     value_text,
                                     fill,
                                     column_width,
-                                    25.0,
+                                    style::CONTROL_HEIGHT,
                                 )
                                 .on_hover_text(value.to_string());
                                 drag.track(index, &response);
                                 let current = index == selected;
-                                let activated = cells::grid_cell(
+                                let activated = table::grid_cell(
+                                    ui.painter(),
                                     &response,
                                     current,
-                                    active || current,
-                                    current && reveal_selected,
+                                    active,
+                                    reveal_selected,
+                                    axes.as_ref().is_some_and(|[x, y]| {
+                                        x.contains(&column) || y.contains(&row)
+                                    }),
                                     || {
                                         format!("X {x_label}, Y {label}, {value_text} {unit}")
                                             .trim_end()
                                             .to_owned()
                                     },
                                 );
-                                table::paint_grid_focus(
-                                    ui.painter(),
-                                    &response,
-                                    current,
-                                    axes.as_ref().is_some_and(|[x, y]| {
-                                        x.contains(&column) || y.contains(&row)
-                                    }),
-                                );
                                 if activated {
                                     let extend = ui.input(|input| input.modifiers.shift);
                                     cursor.select(index, extend);
                                     if response.double_clicked() && !extend && writable {
-                                        self.target = Some((entry.offset, index));
-                                        self.input = value.to_string();
-                                        inspector::focus_value(
-                                            ui,
-                                            egui::Id::unique(INPUT_ID),
-                                            &self.input,
-                                        );
+                                        self.focus_cell(ui, (entry.offset, index), value);
                                     }
                                 }
                             }
@@ -387,7 +379,6 @@ impl MappedEditor {
                     selection.apply(cursor, false);
                 }
             });
-        ui.add_space(6.0);
         table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
         Ok(())
     }
@@ -447,7 +438,7 @@ mod tests {
                                 table::grid_value_cell(
                                     ui,
                                     &format_table_value(value),
-                                    theme::BG,
+                                    crate::ui::style::BG,
                                     64.0,
                                     25.0,
                                 )
@@ -511,7 +502,8 @@ mod tests {
                 egui::Shape::Rect(rect)
                     if rect.rect.center().y == y.y
                         && rect.rect.center().x > corner.x
-                        && rect.rect.height() == 23.0
+                        && rect.rect.height()
+                            == style::CONTROL_HEIGHT - 2.0 * style::table::CELL_INSET
                         && rect.stroke == egui::Stroke::NONE =>
                 {
                     Some(rect.rect)

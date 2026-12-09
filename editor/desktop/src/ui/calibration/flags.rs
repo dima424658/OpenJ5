@@ -1,4 +1,5 @@
-use crate::ui::theme::{self, ACCENT};
+use crate::ui::style::{self, ACCENT};
+use crate::ui::theme;
 use eframe::egui::{self, RichText, Ui};
 use janvar_editor::firmware::Image;
 use janvar_editor::j5::Flag;
@@ -7,7 +8,7 @@ pub fn show(ui: &mut Ui, image: &mut Image, flags: &[Flag]) -> Result<(), String
     ui.label(theme::caption(
         "Отмеченный флажок соответствует установленному биту в BIN.",
     ));
-    ui.add_space(4.0);
+    ui.add_space(style::GAP_COMPACT);
     egui::ScrollArea::vertical()
         .id_salt("checkbox list")
         .auto_shrink([false, true])
@@ -18,7 +19,7 @@ pub fn show(ui: &mut Ui, image: &mut Image, flags: &[Flag]) -> Result<(), String
                     continue;
                 };
                 if flag.section != section {
-                    ui.add_space(4.0);
+                    ui.add_space(style::GAP_COMPACT);
                     ui.label(RichText::new(&flag.section).strong());
                     section = &flag.section;
                 }

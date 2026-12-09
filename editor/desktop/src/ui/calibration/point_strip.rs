@@ -2,7 +2,8 @@ use super::cells::{self, CellRange};
 use super::labels::format_table_value;
 use super::table;
 use crate::ui::Selection;
-use crate::ui::theme::{self, BG, CARD, SELECTED_CELL};
+use crate::ui::style::{self, BG, CARD};
+use crate::ui::theme;
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 
 /// Show the X coordinate above the Y value for every point of a curve.
@@ -42,13 +43,13 @@ pub fn show(
             } else {
                 Sense::click()
             };
-            let row_height = 28.0;
+            let row_height = style::CONTROL_HEIGHT;
             let cell_size = vec2(width, row_height);
             let (grid, painter) = ui.allocate_painter(
                 vec2(width * points.len() as f32, row_height * 2.0),
                 Sense::hover(),
             );
-            painter.rect_filled(grid.rect, 5, CARD);
+            painter.rect_filled(grid.rect, style::PANEL_RADIUS, CARD);
             let mut selection = None;
             for (index, (coordinate, value, color)) in points.into_iter().enumerate() {
                 let active = range.is_some_and(|range| range.contains(index, values.len()));
@@ -56,19 +57,20 @@ pub fn show(
                 let header = Rect::from_min_size(top, cell_size);
                 let slot = header.translate(vec2(0.0, row_height));
                 table::paint_axis(&painter, header, &coordinate, active);
-                let fill = if active { SELECTED_CELL } else { color };
+                let fill = table::range_fill(active, color);
                 table::paint_cell(&painter, slot, &value, fill, BG);
                 let response = ui.interact(slot, grid.id.with(index), sense);
                 drag.track(index, &response);
                 let current = index == selected;
-                let activated = cells::grid_cell(
+                let activated = table::grid_cell(
+                    &painter,
                     &response,
                     current,
-                    active || current,
-                    current && reveal_selected,
+                    active,
+                    reveal_selected,
+                    false,
                     || format!("X {coordinate}, значение {value}"),
                 );
-                table::paint_grid_focus(&painter, &response, current, false);
                 if activated || response.double_clicked() {
                     selection = Some(Selection::Cell {
                         index,
@@ -92,6 +94,7 @@ pub fn show(
 mod tests {
     use super::super::curve_plot::CurvePlot;
     use super::*;
+    use crate::ui::style::SELECTED_CELL;
 
     #[test]
     fn curve_labels_round_and_colored_cells_fit_on_one_line() {
