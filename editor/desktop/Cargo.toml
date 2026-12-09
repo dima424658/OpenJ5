@@ -8,7 +8,7 @@ name = "janvar-editor"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 janvar-editor = { path = ".." }
 janvar-flash = { path = "../flash" }
 rfd = "0.15.4"
