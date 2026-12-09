@@ -1,6 +1,7 @@
-use super::theme::{self, DANGER};
-use super::{Editor, FileAction, links};
+use super::links;
 use crate::demo;
+use crate::ui::theme::{self, DANGER};
+use crate::ui::{Editor, FileAction};
 use eframe::egui;
 use janvar_editor::firmware::{self, SaveMode};
 use janvar_editor::j5::{Build, Catalog};
@@ -8,22 +9,22 @@ use janvar_editor::lin::{LinkFile, j5_signature};
 use std::path::{Component, Path, PathBuf};
 
 impl Editor {
-    pub(super) fn current_path(&self) -> Option<&Path> {
+    pub(in crate::ui) fn current_path(&self) -> Option<&Path> {
         self.destination.as_deref().or(self.source.as_deref())
     }
 
-    pub(super) fn file_name(&self) -> String {
+    pub(in crate::ui) fn file_name(&self) -> String {
         self.current_path().and_then(Path::file_name).map_or_else(
             || "J5v05l19.bin".into(),
             |name| name.to_string_lossy().into_owned(),
         )
     }
 
-    pub(super) fn request(&mut self, action: FileAction) {
+    pub(in crate::ui) fn request(&mut self, action: FileAction) {
         self.pending = Some(action);
     }
 
-    pub(super) fn open_bin(&mut self, path: PathBuf) -> Result<(), String> {
+    pub(in crate::ui) fn open_bin(&mut self, path: PathBuf) -> Result<(), String> {
         let image = firmware::open(&path).map_err(|error| error.to_string())?;
         self.directories.opened_firmware(&path);
         self.image = image;
@@ -112,7 +113,7 @@ impl Editor {
         self.load_map(path, false)
     }
 
-    pub(super) fn load_map(&mut self, path: &Path, linked: bool) -> Result<(), String> {
+    pub(in crate::ui) fn load_map(&mut self, path: &Path, linked: bool) -> Result<(), String> {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("Не удалось прочитать карту {}. {error}", path.display()))?;
         let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
@@ -294,7 +295,7 @@ impl Editor {
         Ok(())
     }
 
-    pub(super) fn handle_actions(&mut self, context: &egui::Context) {
+    pub(in crate::ui) fn handle_actions(&mut self, context: &egui::Context) {
         if let Some(action) = self.pending.take() {
             let replaces = match &action {
                 FileAction::Close => true,
@@ -375,7 +376,7 @@ fn read_links(path: &Path) -> Result<LinkFile, String> {
     LinkFile::parse(&bytes).map_err(|error| format!("{} · {error}", path.display()))
 }
 
-pub(super) fn parent_dir(path: &Path) -> &Path {
+pub(in crate::ui) fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
@@ -397,14 +398,14 @@ fn adjacent_reference(directory: &Path, software: &str) -> Option<PathBuf> {
         })
 }
 
-pub(super) fn pick_bin(directory: PathBuf) -> Option<PathBuf> {
+pub(in crate::ui) fn pick_bin(directory: PathBuf) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_directory(directory)
         .add_filter("BIN", &["bin", "bak"])
         .pick_file()
 }
 
-pub(super) fn resolve_map(
+pub(in crate::ui) fn resolve_map(
     directory: &Path,
     link_path: &Path,
     name: &str,
@@ -458,7 +459,7 @@ mod tests {
     use super::*;
     use janvar_editor::firmware::Parameter;
 
-    const MAP_0923: &[u8] = include_bytes!("../../../../bins/J5v05l19_0923.j5");
+    const MAP_0923: &[u8] = include_bytes!("../../../../../bins/J5v05l19_0923.j5");
 
     #[test]
     fn relative_map_uses_configured_directory_then_the_lin_directory() {

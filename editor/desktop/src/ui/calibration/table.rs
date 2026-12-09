@@ -1,7 +1,7 @@
-use super::Selection;
 use super::cells::{self, Cursor};
 use super::labels;
-use super::theme::{self, BG, CARD, LINE, MUTED, PANEL, SELECTED_CELL, TEXT};
+use crate::ui::Selection;
+use crate::ui::theme::{self, BG, CARD, LINE, MUTED, PANEL, SELECTED_CELL, TEXT};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
     pos2, vec2,
@@ -125,7 +125,7 @@ pub fn axis_label(image: &Image, parameter: Parameter, row: usize) -> String {
 
 pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) -> Option<Selection> {
     let values: Vec<_> = (0..parameter.count())
-        .map(|index| super::current(image, parameter, index))
+        .map(|index| crate::ui::current(image, parameter, index))
         .collect();
     let (min, max) = theme::value_range(&values);
     let [cols, rows] = parameter.spec().shape else {
@@ -226,7 +226,7 @@ pub fn show(ui: &mut Ui, image: &Image, parameter: Parameter, cursor: Cursor) ->
                         axes.as_ref()
                             .is_some_and(|[x, y]| x.contains(&column) || y.contains(&row)),
                     );
-                    let info = super::reading(image, parameter, index);
+                    let info = crate::ui::reading(image, parameter, index);
                     if info.raw != info.saved_raw {
                         painter.circle_filled(slot.right_top() + vec2(-5.0, 5.0), 2.2, BG);
                     }

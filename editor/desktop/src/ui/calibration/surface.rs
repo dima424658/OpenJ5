@@ -1,5 +1,6 @@
-use super::theme::{self, BG, LINE, SELECTED_CELL};
-use super::{Selection, table};
+use super::table;
+use crate::ui::Selection;
+use crate::ui::theme::{self, BG, LINE, SELECTED_CELL};
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
 use eframe::egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, vec2};
 use janvar_editor::firmware::{Image, Parameter};
@@ -48,7 +49,7 @@ impl Surface {
         selected: usize,
     ) -> Option<Selection> {
         let values: Vec<_> = (0..parameter.count())
-            .map(|index| super::current(image, parameter, index))
+            .map(|index| crate::ui::current(image, parameter, index))
             .collect();
         let selection = self.show_values(
             ui,

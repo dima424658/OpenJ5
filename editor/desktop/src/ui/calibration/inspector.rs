@@ -1,7 +1,7 @@
 use super::batch;
 use super::labels;
 use super::table;
-use super::theme::{self, MUTED};
+use crate::ui::theme::{self, MUTED};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Id, RichText, Ui};
 use janvar_editor::firmware::{Batch, Image, Parameter, TableCell, idle_temperature};
@@ -46,7 +46,7 @@ pub fn show_known(
 ) -> Option<ValueAction> {
     let parameter = entry.parameter()?;
     let spec = parameter.spec();
-    let info = super::reading(image, parameter, index);
+    let info = crate::ui::reading(image, parameter, index);
     show(
         ui,
         CellDetails {
@@ -83,7 +83,7 @@ pub fn show(
     }
     ui.horizontal_wrapped(|ui| {
         if cell.writable {
-            if super::cancel_number_input(ui, cell.id) {
+            if crate::ui::cancel_number_input(ui, cell.id) {
                 *input = cell.value.clone();
             }
             let edit = ui

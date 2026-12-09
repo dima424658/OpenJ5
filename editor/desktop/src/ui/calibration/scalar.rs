@@ -1,6 +1,6 @@
 use super::labels;
 use super::table;
-use super::theme::{self, ACCENT, SELECTED_CELL};
+use crate::ui::theme::{self, ACCENT, SELECTED_CELL};
 use eframe::egui::{self, Ui};
 use janvar_editor::firmware::{Image, Parameter};
 
@@ -32,9 +32,11 @@ pub fn fan_details(ui: &mut Ui, image: &Image, parameter: Parameter) -> Option<P
     let label = format!(
         "{}    {} °C",
         labels::parameter_title(other),
-        labels::format_value(other, super::current(image, other, 0))
+        labels::format_value(other, crate::ui::current(image, other, 0))
     );
-    if super::current(image, Parameter::FanOn, 0) <= super::current(image, Parameter::FanOff, 0) {
+    if crate::ui::current(image, Parameter::FanOn, 0)
+        <= crate::ui::current(image, Parameter::FanOff, 0)
+    {
         ui.colored_label(
             ACCENT,
             "Порог включения ниже порога выключения или равен ему.",

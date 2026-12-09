@@ -1,5 +1,5 @@
 use super::labels::format_table_value;
-use super::theme::{self, BG, LINE, MINT, MUTED};
+use crate::ui::theme::{self, BG, LINE, MINT, MUTED};
 use eframe::egui::{
     Align2, CursorIcon, FontId, Id, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
     epaint::TextShape, pos2, vec2,

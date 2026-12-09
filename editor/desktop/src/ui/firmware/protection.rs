@@ -1,11 +1,11 @@
-use super::Editor;
-use super::labels;
-use super::theme::{self, ACCENT, MINT};
+use crate::ui::Editor;
+use crate::ui::calibration::labels;
+use crate::ui::theme::{self, ACCENT, MINT};
 use eframe::egui::{RichText, Ui};
 use janvar_editor::firmware::RomMode;
 
 impl Editor {
-    pub(super) fn rom_control(&mut self, ui: &mut Ui) {
+    pub(in crate::ui) fn rom_control(&mut self, ui: &mut Ui) {
         ui.add_space(3.0);
         ui.label(RichText::new("Защита калибровок").size(24.0).strong());
         ui.label(theme::caption("Диагностика P0601 · изменения в BIN"));

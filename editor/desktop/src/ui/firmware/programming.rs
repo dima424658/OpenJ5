@@ -1,4 +1,5 @@
-use super::{Editor, FileAction, directories::Directories, files, theme};
+use super::{directories::Directories, files};
+use crate::ui::{Editor, FileAction, theme};
 use eframe::egui;
 use janvar_editor::firmware::Image;
 use janvar_flash::advanced::{FlashOptions, parse_checksum};
@@ -12,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Action {
+pub(in crate::ui) enum Action {
     ReadFlash,
     WriteFlash,
     ClearFlash,
@@ -23,7 +24,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self) -> &'static str {
         match self {
             Self::ReadFlash => "Читать Flash…",
             Self::WriteFlash => "Записать Flash…",
@@ -45,7 +46,7 @@ impl Action {
     }
 }
 
-pub(super) struct Programming {
+pub(in crate::ui) struct Programming {
     port: String,
     ports: Vec<String>,
     timeout: u32,
@@ -72,15 +73,15 @@ enum Dialog {
 }
 
 impl Programming {
-    pub(super) fn active(&self) -> bool {
+    pub(in crate::ui) fn active(&self) -> bool {
         self.dialog.is_some()
     }
 
-    pub(super) fn running(&self) -> bool {
+    pub(in crate::ui) fn running(&self) -> bool {
         matches!(self.dialog, Some(Dialog::Running(_)))
     }
 
-    pub(super) fn open(&mut self, action: Action) {
+    pub(in crate::ui) fn open(&mut self, action: Action) {
         if self.active() {
             return;
         }
@@ -551,7 +552,7 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
-pub(super) fn show(editor: &mut Editor, context: &egui::Context) {
+pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
     let Some(dialog) = editor.programming.dialog.take() else {
         return;
     };

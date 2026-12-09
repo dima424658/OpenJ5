@@ -1,4 +1,4 @@
-use super::theme::{self, ACCENT};
+use crate::ui::theme::{self, ACCENT};
 use eframe::egui::{self, RichText, Ui};
 use janvar_editor::firmware::Image;
 use janvar_editor::j5::Flag;

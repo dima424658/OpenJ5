@@ -3,8 +3,8 @@ use super::curve_plot::{CurveAction, CurvePlot};
 use super::labels::{format_table_value, trim_decimal};
 use super::point_strip;
 use super::surface::Surface;
-use super::theme::{self, ACCENT, SELECTED_CELL};
 use super::{inspector, scalar, table};
+use crate::ui::theme::{self, ACCENT, SELECTED_CELL};
 use eframe::egui::{self, Ui};
 use inspector::{CellDetails, ValueAction};
 use janvar_editor::firmware::{Image, MapCalibration, MappedError};
@@ -104,12 +104,12 @@ impl MappedEditor {
         };
         match action {
             ValueAction::Apply => {
-                calibration.set(image, selected, super::parse_value(&self.input)?)
+                calibration.set(image, selected, crate::ui::parse_value(&self.input)?)
             }
             ValueAction::Nudge(delta) => calibration.set(image, selected, current + delta),
             ValueAction::Restore => calibration.set(image, selected, saved),
             ValueAction::Batch(operation) => {
-                calibration.apply_batch(image, operation, super::parse_value(batch_input)?)
+                calibration.apply_batch(image, operation, crate::ui::parse_value(batch_input)?)
             }
         }
         .map_err(|error| error.to_string())?;

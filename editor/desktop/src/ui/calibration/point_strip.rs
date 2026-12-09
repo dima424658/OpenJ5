@@ -1,8 +1,8 @@
-use super::Selection;
 use super::cells::{self, CellRange};
 use super::labels::format_table_value;
 use super::table;
-use super::theme::{self, BG, CARD, SELECTED_CELL};
+use crate::ui::Selection;
+use crate::ui::theme::{self, BG, CARD, SELECTED_CELL};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 
 /// Show the X coordinate above the Y value for every point of a curve.
@@ -90,8 +90,8 @@ pub fn show(
 
 #[cfg(test)]
 mod tests {
+    use super::super::curve_plot::CurvePlot;
     use super::*;
-    use crate::ui::curve_plot::CurvePlot;
 
     #[test]
     fn curve_labels_round_and_colored_cells_fit_on_one_line() {

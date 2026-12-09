@@ -1,29 +1,19 @@
-mod batch;
-mod cells;
+mod calibration;
 mod chrome;
-mod curve;
-mod curve_plot;
-mod directories;
-mod files;
-mod flags;
-mod inspector;
-mod labels;
-mod links;
-mod mapped;
+mod firmware;
 mod menu;
 mod navigation;
-mod passport;
-mod point_strip;
-mod programming;
-mod protection;
-mod scalar;
-mod surface;
-mod table;
 mod theme;
 
-use self::inspector::ValueAction;
+use self::calibration::{
+    cells, curve, flags,
+    inspector::{self, ValueAction},
+    labels, mapped, scalar,
+    surface::Surface,
+    table,
+};
+use self::firmware::{directories, links, passport, programming};
 use self::navigation::{Navigation, Target};
-use self::surface::Surface;
 use self::theme::{ACCENT, BG, MUTED, PANEL};
 use crate::demo;
 use eframe::egui::{self, Key, Margin, Modifiers, RichText};

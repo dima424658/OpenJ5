@@ -1,16 +1,17 @@
-use super::{files::parent_dir, theme};
+use super::files::parent_dir;
+use crate::ui::theme;
 use eframe::{Storage, egui};
 use std::path::{Path, PathBuf};
 
-pub(super) struct Directories {
+pub(in crate::ui) struct Directories {
     firmware: PathBuf,
-    pub(super) maps: PathBuf,
+    pub(in crate::ui) maps: PathBuf,
     last_firmware: Option<PathBuf>,
     last_map: Option<PathBuf>,
 }
 
 impl Directories {
-    pub(super) fn load(storage: Option<&dyn Storage>) -> Self {
+    pub(in crate::ui) fn load(storage: Option<&dyn Storage>) -> Self {
         let read = |key| storage.and_then(|storage| eframe::get_value::<PathBuf>(storage, key));
         Self {
             firmware: read("firmware_directory").unwrap_or_else(|| "./bin".into()),
@@ -24,30 +25,30 @@ impl Directories {
         }
     }
 
-    pub(super) fn save(&self, storage: &mut dyn Storage) {
+    pub(in crate::ui) fn save(&self, storage: &mut dyn Storage) {
         eframe::set_value(storage, "firmware_directory", &self.firmware);
         eframe::set_value(storage, "calibration_directory", &self.maps);
         eframe::set_value(storage, "last_firmware_directory", &self.last_firmware);
         eframe::set_value(storage, "last_calibration_directory", &self.last_map);
     }
 
-    pub(super) fn firmware_picker_dir(&self) -> PathBuf {
+    pub(in crate::ui) fn firmware_picker_dir(&self) -> PathBuf {
         picker_directory(self.last_firmware.as_deref(), &self.firmware)
     }
 
-    pub(super) fn map_picker_dir(&self) -> PathBuf {
+    pub(in crate::ui) fn map_picker_dir(&self) -> PathBuf {
         picker_directory(self.last_map.as_deref(), &self.maps)
     }
 
-    pub(super) fn opened_firmware(&mut self, path: &Path) {
+    pub(in crate::ui) fn opened_firmware(&mut self, path: &Path) {
         self.last_firmware = std::path::absolute(parent_dir(path)).ok();
     }
 
-    pub(super) fn opened_map(&mut self, path: &Path) {
+    pub(in crate::ui) fn opened_map(&mut self, path: &Path) {
         self.last_map = std::path::absolute(parent_dir(path)).ok();
     }
 
-    pub(super) fn show(&mut self, context: &egui::Context) -> bool {
+    pub(in crate::ui) fn show(&mut self, context: &egui::Context) -> bool {
         let dialog = egui::Modal::new(egui::Id::unique("editor-directories")).show(context, |ui| {
             ui.set_width(460.0);
             ui.heading("Каталоги");

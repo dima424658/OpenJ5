@@ -1,4 +1,4 @@
-use super::{Editor, View, parse_value};
+use crate::ui::{Editor, View, parse_value};
 use eframe::egui::{self, Event, Id, PointerButton, Pos2, Response, Role, Ui, WidgetInfo};
 use janvar_editor::firmware::{CalibrationKind, FirmwareError, Image, MapCalibration, Parameter};
 use std::ops::RangeInclusive;
@@ -58,7 +58,7 @@ impl GridDrag {
         }
     }
 
-    pub fn finish(self, ui: &Ui, cursor: Cursor) -> Option<super::Selection> {
+    pub fn finish(self, ui: &Ui, cursor: Cursor) -> Option<crate::ui::Selection> {
         let anchor = self.anchor?;
         let (end, id) = self.target?;
         if self.released {
@@ -66,7 +66,7 @@ impl GridDrag {
         }
         let range = CellRange { anchor, end };
         (cursor.range != Some(range) || cursor.index != end)
-            .then_some(super::Selection::Range(range))
+            .then_some(crate::ui::Selection::Range(range))
     }
 }
 
@@ -122,12 +122,12 @@ pub fn grid_cell(
     response.clicked() || (!current && response.gained_focus())
 }
 
-pub(super) fn grid_has_focus(context: &egui::Context) -> bool {
+pub(in crate::ui) fn grid_has_focus(context: &egui::Context) -> bool {
     let id = context.data(|data| data.get_temp::<Id>(Id::unique("grid focus")));
     id.is_some_and(|id| context.memory(|memory| memory.has_focus(id)))
 }
 
-pub(super) fn move_grid_focus(context: &egui::Context) {
+pub(in crate::ui) fn move_grid_focus(context: &egui::Context) {
     context.data_mut(|data| data.insert_temp(Id::unique("move grid focus"), true));
 }
 
@@ -157,13 +157,13 @@ impl CellRange {
     }
 }
 
-pub(super) enum NumericTable {
+pub(in crate::ui) enum NumericTable {
     Known(Parameter),
     Mapped(MapCalibration),
 }
 
 impl NumericTable {
-    pub(super) fn dimensions(&self) -> (usize, usize) {
+    pub(in crate::ui) fn dimensions(&self) -> (usize, usize) {
         let shape = match self {
             Self::Known(parameter) => parameter.spec().shape,
             Self::Mapped(calibration) => calibration.shape(),
@@ -195,7 +195,7 @@ impl NumericTable {
 }
 
 impl Editor {
-    pub(super) fn table_clipboard(&mut self, context: &egui::Context) {
+    pub(in crate::ui) fn table_clipboard(&mut self, context: &egui::Context) {
         if self.view != View::Data
             || !context.input(|input| input.events.iter().any(is_clipboard_event))
         {
@@ -228,7 +228,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn numeric_table(&self) -> Option<NumericTable> {
+    pub(in crate::ui) fn numeric_table(&self) -> Option<NumericTable> {
         let entry = self.catalog.entries().get(self.selected)?;
         match entry.calibration_kind()? {
             CalibrationKind::Number | CalibrationKind::Table2D | CalibrationKind::Table3D => {}

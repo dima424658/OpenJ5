@@ -1,4 +1,4 @@
-use super::{Editor, theme};
+use crate::ui::{Editor, theme};
 use eframe::egui;
 use janvar_editor::lin::{LinkFile, j5_signature, parse_signature, signature_for_map};
 use std::io::{self, Write};
@@ -8,7 +8,7 @@ const MAP_EXTENSIONS: &[&str] = &[
     "j5", "j7", "j4", "vs5", "b54", "b7", "b79", "m54", "m7", "m76", "gm1",
 ];
 
-pub(super) fn is_map(path: &Path) -> bool {
+pub(in crate::ui) fn is_map(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
@@ -18,7 +18,7 @@ pub(super) fn is_map(path: &Path) -> bool {
         })
 }
 
-pub(super) fn pick_map(directory: PathBuf) -> Option<PathBuf> {
+pub(in crate::ui) fn pick_map(directory: PathBuf) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_directory(directory)
         .add_filter("Карты CTP", MAP_EXTENSIONS)
@@ -115,7 +115,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-pub(super) struct Dialog {
+pub(in crate::ui) struct Dialog {
     database: Database,
     mode: Mode,
     filter: String,
@@ -130,7 +130,7 @@ enum Mode {
 }
 
 impl Dialog {
-    pub(super) fn pick(path: PathBuf, signature: u32, mut error: Option<String>) -> Self {
+    pub(in crate::ui) fn pick(path: PathBuf, signature: u32, mut error: Option<String>) -> Self {
         let database = Database::open(path.clone()).unwrap_or_else(|open_error| {
             error.get_or_insert(open_error);
             Database {
@@ -152,7 +152,7 @@ impl Dialog {
         }
     }
 
-    pub(super) fn edit(path: PathBuf, signature: Option<u32>) -> Result<Self, String> {
+    pub(in crate::ui) fn edit(path: PathBuf, signature: Option<u32>) -> Result<Self, String> {
         Ok(Self {
             database: Database::open(path)?,
             mode: Mode::Edit,
@@ -278,7 +278,7 @@ impl Dialog {
     }
 }
 
-pub(super) fn show(editor: &mut Editor, ctx: &egui::Context) {
+pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
     let Some(mut dialog) = editor.links_dialog.take() else {
         return;
     };
@@ -405,7 +405,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             nested.join("listed.j7"),
-            include_bytes!("../../../../bins/J5v05l19_0923.j5"),
+            include_bytes!("../../../../../bins/J5v05l19_0923.j5"),
         )
         .unwrap();
 

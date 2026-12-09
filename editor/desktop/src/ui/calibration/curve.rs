@@ -1,7 +1,8 @@
 use super::cells::{CellRange, Cursor};
 use super::curve_plot::{drag_point, draw_y_axis};
-use super::theme::{self, BG, LINE, MINT, MUTED};
-use super::{Selection, table};
+use super::table;
+use crate::ui::Selection;
+use crate::ui::theme::{self, BG, LINE, MINT, MUTED};
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use janvar_editor::firmware::{Image, Parameter, idle_temperature};
 
@@ -12,7 +13,7 @@ pub fn show(
     show_graph: bool,
 ) -> Result<Option<Selection>, String> {
     let mut values: Vec<_> = (0..Parameter::Idle.count())
-        .map(|index| super::current(image, Parameter::Idle, index))
+        .map(|index| crate::ui::current(image, Parameter::Idle, index))
         .collect();
     let mut selection = if show_graph {
         show_plot(ui, image, cursor.index, &mut values)?
@@ -134,7 +135,7 @@ fn show_plot(
             image
                 .set(parameter, selected, displayed)
                 .map_err(|error| error.to_string())?;
-            displayed = super::current(image, parameter, selected);
+            displayed = crate::ui::current(image, parameter, selected);
             values[selected] = displayed;
             moved = true;
             ui.ctx().request_repaint();
