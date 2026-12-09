@@ -1,4 +1,4 @@
-use super::cells::{self, CellRange};
+use super::cells::{self, Cursor};
 use super::labels::format_table_value;
 use super::table;
 use crate::ui::Selection;
@@ -9,14 +9,13 @@ use eframe::egui::{self, Rect, Sense, Ui, vec2};
 /// Show the X coordinate above the Y value for every point of a curve.
 pub fn show(
     ui: &mut Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
+    entry_offset: usize,
     coordinates: impl IntoIterator<Item = String>,
     values: &[f64],
-    selected: usize,
-    range: Option<CellRange>,
+    cursor: Cursor,
     select_range: bool,
 ) -> Option<Selection> {
-    let reveal_selected = cells::selection_moved(ui, &id, selected);
+    let reveal_selected = cells::selection_moved(ui, entry_offset, cursor.index);
     let (min, max) = theme::value_range(values);
     let points: Vec<_> = coordinates
         .into_iter()
@@ -35,7 +34,7 @@ pub fn show(
     )
     .max(ui.available_width() / points.len().max(1) as f32);
     egui::ScrollArea::horizontal()
-        .id_salt(id)
+        .id_salt(entry_offset)
         .show(ui, |ui| {
             let mut drag = cells::GridDrag::new(ui);
             let sense = if select_range {
@@ -52,7 +51,9 @@ pub fn show(
             painter.rect_filled(grid.rect, style::PANEL_RADIUS, CARD);
             let mut selection = None;
             for (index, (coordinate, value, color)) in points.into_iter().enumerate() {
-                let active = range.is_some_and(|range| range.contains(index, values.len()));
+                let active = cursor
+                    .range
+                    .is_some_and(|range| range.contains(index, values.len()));
                 let top = grid.rect.min + vec2(width * index as f32, 0.0);
                 let header = Rect::from_min_size(top, cell_size);
                 let slot = header.translate(vec2(0.0, row_height));
@@ -61,7 +62,7 @@ pub fn show(
                 table::paint_cell(&painter, slot, &value, fill, BG);
                 let response = ui.interact(slot, grid.id.with(index), sense);
                 drag.track(index, &response);
-                let current = index == selected;
+                let current = index == cursor.index;
                 let activated = table::grid_cell(
                     &painter,
                     &response,
@@ -78,14 +79,7 @@ pub fn show(
                     });
                 }
             }
-            drag.finish(
-                ui,
-                cells::Cursor {
-                    index: selected,
-                    range,
-                },
-            )
-            .or(selection)
+            drag.finish(ui, cursor).or(selection)
         })
         .inner
 }

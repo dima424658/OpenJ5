@@ -1,6 +1,6 @@
 use crate::ui::{Editor, View, parse_value};
 use eframe::egui::{self, Event, Id, PointerButton, Pos2, Response, Role, Ui, WidgetInfo};
-use janvar_editor::firmware::{CalibrationKind, FirmwareError, Image, MapCalibration, Parameter};
+use janvar_editor::firmware::{Image, MapCalibration};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -157,41 +157,12 @@ impl CellRange {
     }
 }
 
-pub(in crate::ui) enum NumericTable {
-    Known(Parameter),
-    Mapped(MapCalibration),
-}
-
-impl NumericTable {
-    pub(in crate::ui) fn dimensions(&self) -> (usize, usize) {
-        let shape = match self {
-            Self::Known(parameter) => parameter.spec().shape,
-            Self::Mapped(calibration) => calibration.shape(),
-        };
-        (
-            shape.first().copied().unwrap_or(1),
-            shape.get(1).copied().unwrap_or(1),
-        )
-    }
-
-    fn value(&self, image: &Image, index: usize) -> f64 {
-        match self {
-            Self::Known(parameter) => image.value(*parameter, index),
-            Self::Mapped(calibration) => calibration.value(image, index),
-        }
-        .expect("cell in current table")
-    }
-
-    fn write(
-        &self,
-        image: &mut Image,
-        cells: impl IntoIterator<Item = (usize, f64)>,
-    ) -> Result<(), FirmwareError> {
-        match self {
-            Self::Known(parameter) => image.set_cells(*parameter, cells),
-            Self::Mapped(calibration) => calibration.set_cells(image, cells),
-        }
-    }
+pub(in crate::ui) fn dimensions(table: &MapCalibration) -> (usize, usize) {
+    let shape = table.shape();
+    (
+        shape.first().copied().unwrap_or(1),
+        shape.get(1).copied().unwrap_or(1),
+    )
 }
 
 impl Editor {
@@ -213,8 +184,10 @@ impl Editor {
         for event in events {
             match event {
                 Event::Copy => {
-                    if let Some(range) = self.cursor.range {
-                        context.copy_text(copy_range(&table, &self.image, range));
+                    if let Some(range) = self.cursor.range
+                        && let Some(image) = self.image.as_ref()
+                    {
+                        context.copy_text(copy_range(&table, image, range));
                     }
                 }
                 Event::Paste(text) => {
@@ -228,22 +201,16 @@ impl Editor {
         }
     }
 
-    pub(in crate::ui) fn numeric_table(&self) -> Option<NumericTable> {
-        let entry = self.catalog.entries().get(self.selected)?;
-        match entry.calibration_kind()? {
-            CalibrationKind::Number | CalibrationKind::Table2D | CalibrationKind::Table3D => {}
-            _ => return None,
-        }
-        match self.parameter() {
-            Some(parameter) if parameter != Parameter::AirCharge => {
-                Some(NumericTable::Known(parameter))
-            }
-            _ => entry.numeric(&self.image).ok().map(NumericTable::Mapped),
-        }
+    pub(in crate::ui) fn numeric_table(&self) -> Option<MapCalibration> {
+        self.catalog
+            .entries()
+            .get(self.selected)?
+            .numeric(self.image.as_ref()?)
+            .ok()
     }
 
-    fn paste_cells(&mut self, table: &NumericTable, text: &str) -> Result<(), String> {
-        let (columns, rows) = table.dimensions();
+    fn paste_cells(&mut self, table: &MapCalibration, text: &str) -> Result<(), String> {
+        let (columns, rows) = dimensions(table);
         let [x, y] = self
             .cursor
             .range
@@ -268,8 +235,11 @@ impl Editor {
                     .enumerate()
                     .map(move |(column, value)| (start + row * columns + column, value))
             });
+        let Some(image) = self.image.as_mut() else {
+            return Ok(());
+        };
         table
-            .write(&mut self.image, cells)
+            .set_cells(image, cells)
             .map_err(|error| error.to_string())?;
         self.cursor.index = start;
         self.cursor.range = Some(CellRange {
@@ -278,7 +248,6 @@ impl Editor {
         });
         self.notice = None;
         self.mapped.reset();
-        self.reset_input();
         Ok(())
     }
 }
@@ -287,12 +256,17 @@ fn is_clipboard_event(event: &Event) -> bool {
     matches!(event, Event::Copy | Event::Paste(_))
 }
 
-fn copy_range(table: &NumericTable, image: &Image, range: CellRange) -> String {
-    let (columns, _) = table.dimensions();
+fn copy_range(table: &MapCalibration, image: &Image, range: CellRange) -> String {
+    let (columns, _) = dimensions(table);
     let [x, y] = range.axes(columns);
     y.map(|row| {
         x.clone()
-            .map(|column| table.value(image, row * columns + column).to_string())
+            .map(|column| {
+                table
+                    .value(image, row * columns + column)
+                    .expect("cell in current table")
+                    .to_string()
+            })
             .collect::<Vec<_>>()
             .join("\t")
     })

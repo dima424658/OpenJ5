@@ -102,10 +102,26 @@ impl Command {
             return false;
         }
         match self {
-            Self::Save => editor.image.can_edit_map() && editor.current_path().is_some(),
-            Self::SaveAs => editor.image.can_edit_map(),
-            Self::Undo => editor.image.can_undo(),
-            Self::Redo => editor.image.can_redo(),
+            Self::Save => {
+                editor
+                    .image
+                    .as_ref()
+                    .is_some_and(janvar_editor::firmware::Image::can_edit_map)
+                    && editor.current_path().is_some()
+            }
+            Self::SaveAs => editor
+                .image
+                .as_ref()
+                .is_some_and(janvar_editor::firmware::Image::can_edit_map),
+            Self::Undo => editor
+                .image
+                .as_ref()
+                .is_some_and(janvar_editor::firmware::Image::can_undo),
+            Self::Redo => editor
+                .image
+                .as_ref()
+                .is_some_and(janvar_editor::firmware::Image::can_redo),
+            Self::Changes | Self::Rom => editor.image.is_some(),
             Self::ToggleView => alternate_view(editor).is_some(),
             Self::Table2D | Self::Graph2D => {
                 editor.calibration_kind() == Some(CalibrationKind::Table2D)

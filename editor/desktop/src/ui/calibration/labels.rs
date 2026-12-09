@@ -1,24 +1,6 @@
-use janvar_editor::firmware::{ChecksumKind, Parameter, RomMode};
+use janvar_editor::firmware::{ChecksumKind, RomMode};
 use janvar_editor::j5::{Entry, Kind};
 use std::borrow::Cow;
-
-pub fn parameter_title(parameter: Parameter) -> &'static str {
-    match parameter {
-        Parameter::Ignition => "УОЗ для экономичного режима",
-        Parameter::Idle => "Желаемые обороты ХХ",
-        Parameter::FanOn => "Температура включения",
-        Parameter::FanOff => "Температура выключения",
-        Parameter::AirCharge => "Базовое цикловое наполнение",
-    }
-}
-
-pub fn format_value(parameter: Parameter, value: f64) -> String {
-    if parameter == Parameter::Ignition {
-        format!("{value:.1}")
-    } else {
-        format!("{value:.0}")
-    }
-}
 
 pub fn format_table_value(value: f64) -> String {
     let rounded = format!("{value:.2}");
@@ -28,23 +10,6 @@ pub fn format_table_value(value: f64) -> String {
 pub(super) fn trim_decimal(value: &str) -> &str {
     let label = value.trim_end_matches('0').trim_end_matches('.');
     if label == "-0" { "0" } else { label }
-}
-
-pub fn parameter_description(parameter: Parameter) -> &'static str {
-    match parameter {
-        Parameter::Ignition => {
-            "Январь 5.1 интерполирует сырые байты этой таблицы без знака. При переходе через 0° промежуточный результат может отличаться от линейного среднего."
-        }
-        Parameter::Idle => {
-            "Узлы от −40 до 150 °C с шагом 5 °C. В разобранной ветви ЭБУ использует узлы до 145 °C включительно."
-        }
-        Parameter::FanOn | Parameter::FanOff => {
-            "Один байт. Температура в градусах Цельсия равна значению байта минус 40."
-        }
-        Parameter::AirCharge => {
-            "Сырые значения. Масштаб наполнения и разметка оси дросселя ещё проверяются."
-        }
-    }
 }
 
 pub fn entry_title(entry: &Entry) -> Cow<'_, str> {

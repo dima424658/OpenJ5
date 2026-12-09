@@ -3,13 +3,12 @@ mod mapped;
 mod passport;
 mod rom;
 
-pub use calibration::{Batch, CalibrationKind, Parameter, Spec, TableCell, idle_temperature};
+pub use calibration::{Batch, CalibrationKind};
 pub(crate) use mapped::{Encoding, Storage};
 pub use mapped::{MapCalibration, MappedError};
 pub use passport::PassportField;
 pub use rom::RomMode;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -165,16 +164,6 @@ impl Checksum {
     }
 }
 
-/// Current and last saved representations of a node in the BIN image.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reading {
-    pub address: usize,
-    pub raw: u8,
-    pub saved_raw: u8,
-    pub value: f64,
-    pub saved_value: f64,
-}
-
 struct ByteEdit {
     address: usize,
     before: u8,
@@ -237,31 +226,6 @@ impl Image {
     }
 
     /// Reads the decoded value, returning `None` for a node outside the calibration.
-    pub fn value(&self, parameter: Parameter, index: usize) -> Option<f64> {
-        if !self.can_edit_map() {
-            return None;
-        }
-        let address = parameter.spec().address;
-        (index < parameter.count()).then(|| parameter.decode(self.data[address + index]))
-    }
-
-    pub fn reading(&self, parameter: Parameter, index: usize) -> Option<Reading> {
-        if !self.can_edit_map() || index >= parameter.count() {
-            return None;
-        }
-        let address = parameter.spec().address + index;
-        let raw = self.data[address];
-        let saved_raw = self.saved[address];
-        Some(Reading {
-            address,
-            raw,
-            saved_raw,
-            value: parameter.decode(raw),
-            saved_value: parameter.decode(saved_raw),
-        })
-    }
-
-    /// Reads a flag from the known configuration and diagnostic banks.
     pub fn flag(&self, address: u16, bit: u8) -> Option<bool> {
         self.flag_mask(address, bit)
             .map(|mask| self.data[usize::from(address)] & mask != 0)
@@ -312,75 +276,6 @@ impl Image {
         }
         let step = (256.0 / (6.0 * factor / 8.0) * 16.0).round() as u32;
         Some(u32::from(word(&self.data, 0x6064)) / 6 + step * index as u32)
-    }
-
-    pub fn set(
-        &mut self,
-        parameter: Parameter,
-        index: usize,
-        value: f64,
-    ) -> Result<(), FirmwareError> {
-        self.set_cells(parameter, [(index, value)])
-    }
-
-    /// Updates cells as one undoable edit. The last value for each index wins.
-    pub fn set_cells(
-        &mut self,
-        parameter: Parameter,
-        cells: impl IntoIterator<Item = (usize, f64)>,
-    ) -> Result<(), FirmwareError> {
-        if !self.can_edit_map() {
-            return Err(FirmwareError::ReadOnly);
-        }
-        let edits =
-            self.parameter_edits(parameter, cells.into_iter().collect::<BTreeMap<_, _>>())?;
-        self.commit_byte_edits(edits);
-        Ok(())
-    }
-
-    pub fn apply_batch(
-        &mut self,
-        parameter: Parameter,
-        operation: Batch,
-        input: f64,
-    ) -> Result<(), FirmwareError> {
-        if !self.can_edit_map() {
-            return Err(FirmwareError::ReadOnly);
-        }
-        if !input.is_finite() {
-            return Err(FirmwareError::NonFinite);
-        }
-        let spec = parameter.spec();
-        let cells = self.data[spec.address..][..parameter.count()]
-            .iter()
-            .enumerate()
-            .map(|(index, &raw)| {
-                let value = operation
-                    .target(parameter.decode(raw), input)
-                    .clamp(spec.min, spec.max);
-                (index, value)
-            });
-        let edits = self.parameter_edits(parameter, cells)?;
-        self.commit_byte_edits(edits);
-        Ok(())
-    }
-
-    fn parameter_edits(
-        &self,
-        parameter: Parameter,
-        cells: impl IntoIterator<Item = (usize, f64)>,
-    ) -> Result<Vec<ByteEdit>, FirmwareError> {
-        let start = parameter.spec().address;
-        let count = parameter.count();
-        let mut edits = Vec::new();
-        for (index, value) in cells {
-            if index >= count {
-                return Err(FirmwareError::InvalidIndex { index, count });
-            }
-            let after = parameter.encode(value)?;
-            append_edits(&mut edits, &self.data, start + index, &[after]);
-        }
-        Ok(edits)
     }
 
     pub fn rom_mode(&self) -> RomMode {
@@ -458,15 +353,6 @@ impl Image {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
-    }
-
-    pub fn differences(&self) -> impl Iterator<Item = (Parameter, usize)> + '_ {
-        Parameter::ALL.into_iter().flat_map(move |param| {
-            let base = param.spec().address;
-            (0..param.count())
-                .filter(move |index| self.data[base + index] != self.saved[base + index])
-                .map(move |index| (param, index))
-        })
     }
 
     pub fn has_changes(&self) -> bool {

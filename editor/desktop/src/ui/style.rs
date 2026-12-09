@@ -63,10 +63,9 @@ pub mod table {
     use super::{Vec2, vec2};
 
     pub const MAX_ROW_HEIGHT: f32 = 32.0;
-    pub const KNOWN_GRID_RESERVE: f32 = 55.0;
-    pub const KNOWN_GRID_MIN_HEIGHT: f32 = 120.0;
-    pub const KNOWN_ROW_RESERVE: f32 = 28.0;
-    pub const MAPPED_GRID_RESERVE: f32 = 38.0;
+    pub const GRID_RESERVE: f32 = 55.0;
+    pub const GRID_MIN_HEIGHT: f32 = 120.0;
+    pub const ROW_RESERVE: f32 = 28.0;
     pub const MIN_AXIS_WIDTH: f32 = 49.0;
     pub const MIN_CELL_WIDTH: f32 = 41.0;
     pub const SCALAR_WIDTH: f32 = 112.0;
@@ -95,13 +94,13 @@ pub mod plot {
     pub const Y_LABEL_INSET: f32 = 8.0;
     pub const AXIS_LABEL_GAP: f32 = 6.0;
     pub const Y_AXIS_MIN_WIDTH: f32 = 58.0;
-    pub const MAPPED_LAYOUT: Layout = Layout {
+    pub const LAYOUT: Layout = Layout {
         height: (235.0, 520.0),
         reserved_height: 86.0,
         top_left: vec2(0.0, 40.0),
         bottom_right: vec2(21.0, 48.0),
     };
-    pub const MAPPED_Y_PADDING_RATIO: f64 = 0.06;
+    pub const Y_PADDING_RATIO: f64 = 0.06;
     pub const Y_TICK_SPACING: f32 = 36.0;
     pub const Y_TICK_COUNT: (f32, f32) = (3.0, 12.0);
     pub const X_TICK_SPACING: f32 = 48.0;
@@ -109,22 +108,8 @@ pub mod plot {
     pub const X_LABEL_OFFSET: f32 = 30.0;
     pub const CURVE_LINE_WIDTH: f32 = 1.8;
     pub const CURVE_POINT_RADIUS: f32 = 2.2;
-    pub const MAPPED_POINT_SPACING: f32 = 5.0;
-    pub const MAPPED_CLICK_MARGIN: f32 = 6.0;
-
-    pub const IDLE_LAYOUT: Layout = Layout {
-        height: (200.0, 400.0),
-        reserved_height: 102.0,
-        top_left: vec2(0.0, 32.0),
-        bottom_right: vec2(24.0, 39.0),
-    };
-    pub const IDLE_Y_PADDING_RATIO: f64 = 0.10;
-    pub const IDLE_Y_MIN_PADDING: f64 = 50.0;
-    pub const IDLE_Y_INTERVALS: u32 = 5;
-    pub const IDLE_X_TICKS: [usize; 6] = [0, 8, 16, 24, 32, 38];
-    pub const IDLE_X_TICK_OFFSET: f32 = 14.0;
-    pub const IDLE_X_UNIT_INSET: Vec2 = vec2(11.0, 12.0);
-    pub const IDLE_CLICK_MARGIN: f32 = 10.0;
+    pub const MIN_POINT_SPACING: f32 = 5.0;
+    pub const CLICK_MARGIN: f32 = 6.0;
 }
 
 pub mod surface {

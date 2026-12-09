@@ -32,7 +32,7 @@ fn failed_automatic_map_can_be_replaced_and_remembered() {
     let external_map = directory.path().join("external.j5");
     std::fs::write(&external_map, b"").unwrap();
     assert_eq!(Path::new(&map_name(&maps, &external_map)), external_map);
-    std::fs::write(&bin, crate::demo::SAMPLE).unwrap();
+    std::fs::write(&bin, crate::ui::tests::SAMPLE).unwrap();
     std::fs::write(
         &lin,
         "[A8BFB945]\nMapFile=missing.j5\n[83F44F0E]\nMapFile=sub/listed.j7\n",
@@ -62,7 +62,7 @@ fn failed_automatic_map_can_be_replaced_and_remembered() {
     dialog.open_selected(&mut editor).unwrap();
 
     let saved = LinkFile::parse(&std::fs::read(&lin).unwrap()).unwrap();
-    let binding = Path::new(saved.map_for(crate::demo::SAMPLE).unwrap());
+    let binding = Path::new(saved.map_for(crate::ui::tests::SAMPLE).unwrap());
     assert_eq!(binding, Path::new("sub").join("listed.j7"));
     eframe::App::save(&mut editor, &mut storage);
     let mut editor = Editor::new(&ctx, None, Some(&storage));

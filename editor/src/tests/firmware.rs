@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_fixtures::{AIR_CHARGE, FAN_OFF, FAN_ON, IDLE, IGNITION, calibration, reference};
 
 const SAMPLE: &[u8; IMAGE_SIZE] = include_bytes!("../../../bins/J5v05l19.bin");
 const I02: &[u8] = include_bytes!("../../../bins/J5v13i02.bin");
@@ -36,37 +37,52 @@ fn calibration_changes(before: &[u8], after: &[u8]) -> Vec<usize> {
 #[test]
 fn scalar_temperatures_match_ctp_edits() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    assert_eq!(image.value(Parameter::FanOn, 0).unwrap(), 101.0);
-    assert_eq!(image.value(Parameter::FanOff, 0).unwrap(), 98.0);
-    image.set(Parameter::FanOn, 0, 42.0).unwrap();
-    image.set(Parameter::FanOff, 0, 150.0).unwrap();
+    assert_eq!(calibration(&image, FAN_ON).value(&image, 0).unwrap(), 101.0);
+    assert_eq!(calibration(&image, FAN_OFF).value(&image, 0).unwrap(), 98.0);
+    calibration(&image, FAN_ON)
+        .set(&mut image, 0, 42.0)
+        .unwrap();
+    calibration(&image, FAN_OFF)
+        .set(&mut image, 0, 150.0)
+        .unwrap();
     let bin = readback(&mut image);
     assert_eq!(calibration_changes(SAMPLE, &bin), [0x60C7, 0x60C8]);
     assert_eq!(bin[0x60C7], 0xBE);
     assert_eq!(bin[0x60C8], 0x52);
     let decoded = Image::new(bin).unwrap();
-    assert_eq!(decoded.value(Parameter::FanOn, 0).unwrap(), 42.0);
-    assert_eq!(decoded.value(Parameter::FanOff, 0).unwrap(), 150.0);
+    assert_eq!(
+        calibration(&decoded, FAN_ON).value(&decoded, 0).unwrap(),
+        42.0
+    );
+    assert_eq!(
+        calibration(&decoded, FAN_OFF).value(&decoded, 0).unwrap(),
+        150.0
+    );
 }
 
 #[test]
 fn two_dimensional_curve_round_trips_only_selected_node() {
     for stock in [SAMPLE.as_slice(), I02] {
         let mut image = Image::new(stock.to_vec()).unwrap();
-        assert_eq!(image.value(Parameter::Idle, 0).unwrap(), 1600.0);
+        assert_eq!(calibration(&image, IDLE).value(&image, 0).unwrap(), 1600.0);
         assert_eq!(
-            image.value(Parameter::Idle, 24).unwrap(),
+            calibration(&image, IDLE).value(&image, 24).unwrap(),
             if stock == I02 { 860.0 } else { 820.0 }
         );
-        image.set(Parameter::Idle, 24, 910.0).unwrap();
+        calibration(&image, IDLE)
+            .set(&mut image, 24, 910.0)
+            .unwrap();
         assert!(image.undo());
-        assert!(image.differences().next().is_none());
+        assert!(!image.has_changes());
         assert!(image.redo());
         let bin = readback(&mut image);
         assert_eq!(calibration_changes(stock, &bin), [0x6F56 + 24]);
         assert_eq!(bin[0x6F56 + 24], 91);
         assert_eq!(
-            Image::new(bin).unwrap().value(Parameter::Idle, 24).unwrap(),
+            {
+                let reopened = Image::new(bin).unwrap();
+                calibration(&reopened, IDLE).value(&reopened, 24).unwrap()
+            },
             910.0
         );
     }
@@ -74,62 +90,91 @@ fn two_dimensional_curve_round_trips_only_selected_node() {
 
 #[test]
 fn three_dimensional_table_round_trips_signed_ctp_sample() {
-    let parameter = Parameter::Ignition;
-    let cell = TableCell::new(1, 1, parameter).unwrap();
+    let parameter = IGNITION;
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    let index = cell.index();
-    assert_eq!(index, 17);
-    assert_eq!(image.rpm(cell.column()), Some(720));
+    let index = 17;
+    assert_eq!(image.rpm(1), Some(720));
     assert_eq!(image.rpm(15), Some(7500));
-    assert_eq!(image.load_axis(cell.row()), Some(72));
-    assert_eq!(image.value(parameter, index).unwrap(), 21.0);
-    image.set(parameter, index, -25.5).unwrap();
+    assert_eq!(image.load_axis(1), Some(72));
+    assert_eq!(
+        calibration(&image, parameter).value(&image, index).unwrap(),
+        21.0
+    );
+    calibration(&image, parameter)
+        .set(&mut image, index, -25.5)
+        .unwrap();
     let bin = readback(&mut image);
     assert_eq!(calibration_changes(SAMPLE, &bin), [0x6AD9]);
     assert_eq!(bin[0x6AD9], 0xCD);
     assert_eq!(
-        Image::new(bin).unwrap().value(parameter, index).unwrap(),
+        {
+            let reopened = Image::new(bin).unwrap();
+            calibration(&reopened, parameter)
+                .value(&reopened, index)
+                .unwrap()
+        },
         -25.5
     );
 }
 
 #[test]
-fn table_coordinates_preserve_column_order_and_edges() {
-    let param = Parameter::Ignition;
-    assert_eq!(TableCell::new(1, 0, param).unwrap().index(), 1);
-    assert_eq!(TableCell::new(0, 1, param).unwrap().index(), 16);
-    assert_eq!(TableCell::new(15, 15, param).unwrap().index(), 255);
-    for index in 0..256 {
-        assert_eq!(TableCell::from_index(index, param).unwrap().index(), index);
+fn mapped_table_addresses_follow_row_major_order() {
+    let image = Image::new(SAMPLE.to_vec()).unwrap();
+    let map = calibration(&image, IGNITION);
+    assert_eq!(map.shape(), [16, 16]);
+    for (index, address) in [(0, 0x6AC8), (1, 0x6AC9), (16, 0x6AD8), (255, 0x6BC7)] {
+        assert_eq!(map.byte_address(index), Some(address));
     }
-    assert_eq!(TableCell::from_index(256, param), None);
-    assert_eq!(TableCell::new(16, 2, param), None);
-    assert_eq!(TableCell::new(0, 0, Parameter::Idle), None);
+    assert_eq!(map.byte_address(256), None);
 }
 
 #[test]
-fn encodings_round_trip_every_possible_byte() {
-    for parameter in Parameter::ALL.into_iter().filter(|param| param.writable()) {
+fn mapped_encodings_round_trip_every_possible_byte() {
+    let mut image = Image::new(SAMPLE.to_vec()).unwrap();
+    for id in [IGNITION, IDLE, FAN_ON, FAN_OFF, AIR_CHARGE] {
+        let map = calibration(&image, id);
+        let address = map.byte_address(0).unwrap();
         for raw in 0..=255 {
-            assert_eq!(parameter.encode(parameter.decode(raw)).unwrap(), raw);
+            image.data[address] = raw;
+            let value = map.value(&image, 0).unwrap();
+            map.set(&mut image, 0, value).unwrap();
+            assert_eq!(image.bytes()[address], raw);
         }
     }
+    assert!(!image.can_undo());
 }
 
 #[test]
 fn invalid_values_and_unverified_data_leave_image_untouched() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
     for (param, index, input) in [
-        (Parameter::FanOn, 0, f64::NAN),
-        (Parameter::FanOn, 0, f64::INFINITY),
-        (Parameter::Idle, 39, 950.0),
-        (Parameter::Ignition, 256, 0.0),
-        (Parameter::AirCharge, 1, 127.0),
+        (FAN_ON, 0, f64::NAN),
+        (FAN_ON, 0, f64::INFINITY),
+        (IDLE, 39, 950.0),
+        (IGNITION, 256, 0.0),
     ] {
-        assert!(image.set(param, index, input).is_err());
+        assert!(
+            calibration(&image, param)
+                .set(&mut image, index, input)
+                .is_err()
+        );
     }
     assert!(!image.can_undo());
     assert_eq!(image.to_bin(), SAMPLE);
+
+    let mut bytes = SAMPLE.to_vec();
+    bytes[0x6020..0x6028].copy_from_slice(b"J5REVIEW");
+    let mut unverified = Image::new(bytes.clone()).unwrap();
+    let map = reference(Profile::L19);
+    let entry = &map.entries()[map.find(FAN_ON).unwrap()];
+    let fan = entry.numeric(&unverified).unwrap();
+    assert_eq!(fan.value(&unverified, 0), Some(101.0));
+    assert!(matches!(
+        fan.set(&mut unverified, 0, 42.0),
+        Err(FirmwareError::ReadOnly)
+    ));
+    assert_eq!(unverified.bytes(), bytes);
+    assert!(!unverified.can_undo());
 }
 
 #[test]
@@ -165,7 +210,9 @@ fn restoration_preserves_user_calibrations_and_vendor_metadata() {
     let mut disabled = Image::new(SAMPLE.to_vec()).unwrap();
     disabled.set_rom_control(false).unwrap();
     for mut image in [disabled, Image::new(VENDOR.to_vec()).unwrap()] {
-        image.set(Parameter::FanOn, 0, 114.0).unwrap();
+        calibration(&image, FAN_ON)
+            .set(&mut image, 0, 114.0)
+            .unwrap();
         let calibrated = image.to_bin();
         image.set_rom_control(true).unwrap();
         let restored = readback(&mut image);
@@ -204,7 +251,9 @@ fn full_and_regional_checksums_match_independent_calculation() {
         let mut image = Image::new(stock.to_vec()).unwrap();
         assert_eq!(image.checksums()[0].stored, expected);
         assert_eq!(image.checksums()[0].calculated, expected);
-        image.set(Parameter::FanOn, 0, -40.0).unwrap();
+        calibration(&image, FAN_ON)
+            .set(&mut image, 0, -40.0)
+            .unwrap();
         let bin = readback(&mut image);
         let checksum =
             |bytes: &[u8]| bytes.iter().map(|&value| u32::from(value)).sum::<u32>() as u16;
@@ -242,21 +291,17 @@ fn saving_failed_copy_preserves_destination_and_edit_history() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("original.bin");
     std::fs::write(&path, SAMPLE).unwrap();
-    image.set(Parameter::FanOn, 0, 42.0).unwrap();
+    calibration(&image, FAN_ON)
+        .set(&mut image, 0, 42.0)
+        .unwrap();
     assert!(image.save(&path, SaveMode::Create).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), SAMPLE);
-    assert_eq!(
-        image.differences().collect::<Vec<_>>(),
-        [(Parameter::FanOn, 0)]
-    );
+    assert_eq!(changed(image.saved_bytes(), image.bytes()), [0x60C8]);
     assert!(image.can_undo());
     image.save(&path, SaveMode::Replace).unwrap();
-    assert!(image.differences().next().is_none());
+    assert!(!image.has_changes());
     assert!(image.undo());
-    assert_eq!(
-        image.differences().collect::<Vec<_>>(),
-        [(Parameter::FanOn, 0)]
-    );
+    assert_eq!(changed(image.saved_bytes(), image.bytes()), [0x60C8]);
 }
 
 #[test]
@@ -271,11 +316,13 @@ fn rejects_invalid_length_and_incompatible_bin_layout() {
 #[test]
 fn curve_batch_quantizes_and_undoes_as_one_edit() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    let curve = Parameter::Idle;
-    image.apply_batch(curve, Batch::Percent, 5.0).unwrap();
-    assert_eq!(image.value(curve, 0).unwrap(), 1680.0);
-    assert_eq!(image.value(curve, 24).unwrap(), 860.0);
-    assert_eq!(image.differences().count(), 39);
+    let curve = IDLE;
+    calibration(&image, curve)
+        .apply_batch(&mut image, Batch::Percent, 5.0)
+        .unwrap();
+    assert_eq!(calibration(&image, curve).value(&image, 0).unwrap(), 1680.0);
+    assert_eq!(calibration(&image, curve).value(&image, 24).unwrap(), 860.0);
+    assert_eq!(changed(image.saved_bytes(), image.bytes()).len(), 39);
     assert!(image.undo());
     assert!(!image.can_undo());
     assert_eq!(image.to_bin(), SAMPLE);
@@ -286,12 +333,20 @@ fn curve_batch_quantizes_and_undoes_as_one_edit() {
 #[test]
 fn surface_batch_quantizes_and_clamps_all_nodes_atomically() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
-    let table = Parameter::Ignition;
-    assert!(image.apply_batch(table, Batch::Set, f64::NAN).is_err());
+    let table = IGNITION;
+    assert!(
+        calibration(&image, table)
+            .apply_batch(&mut image, Batch::Set, f64::NAN)
+            .is_err()
+    );
     assert!(!image.can_undo());
-    image.apply_batch(table, Batch::Set, -25.3).unwrap();
+    calibration(&image, table)
+        .apply_batch(&mut image, Batch::Set, -25.3)
+        .unwrap();
     assert_eq!(image.to_bin()[0x6AC8..0x6BC8], [0xCD; 256]);
-    image.apply_batch(table, Batch::Percent, f64::MAX).unwrap();
+    calibration(&image, table)
+        .apply_batch(&mut image, Batch::Percent, f64::MAX)
+        .unwrap();
     assert_eq!(image.to_bin()[0x6AC8..0x6BC8], [0x80; 256]);
     assert!(image.undo());
     assert_eq!(image.to_bin()[0x6AC8..0x6BC8], [0xCD; 256]);
@@ -302,16 +357,24 @@ fn surface_batch_quantizes_and_clamps_all_nodes_atomically() {
 #[test]
 fn out_of_bounds_reads_and_table_coordinates_are_rejected() {
     let image = Image::new(SAMPLE.to_vec()).unwrap();
-    assert_eq!(image.value(Parameter::FanOn, 1), None);
-    assert_eq!(image.reading(Parameter::Idle, 39), None);
-    assert_eq!(image.value(Parameter::Ignition, usize::MAX), None);
-    assert_eq!(TableCell::new(0, usize::MAX, Parameter::Ignition), None);
+    assert_eq!(calibration(&image, FAN_ON).value(&image, 1), None);
+    assert_eq!(calibration(&image, IDLE).value(&image, 39), None);
+    assert_eq!(
+        calibration(&image, IGNITION).value(&image, usize::MAX),
+        None
+    );
     assert_eq!(image.rpm(16), None);
     assert_eq!(image.load_axis(usize::MAX), None);
-    assert_eq!(idle_temperature(0), Some(-40));
-    assert_eq!(idle_temperature(24), Some(80));
-    assert_eq!(idle_temperature(38), Some(150));
-    assert_eq!(idle_temperature(39), None);
+    let catalog = reference(image.profile());
+    let idle = &catalog.entries()[catalog.find(IDLE).unwrap()];
+    for (index, expected) in [
+        (0, Some(-40.0)),
+        (24, Some(80.0)),
+        (38, Some(150.0)),
+        (39, None),
+    ] {
+        assert_eq!(idle.axis_value(&image, 0, index), expected);
+    }
 }
 
 #[test]
@@ -443,15 +506,20 @@ fn checkbox_changes_one_bit_preserves_other_bits_and_survives_save() {
 fn single_edits_round_and_clamp_to_the_representable_values() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
     for (parameter, index, input, expected) in [
-        (Parameter::Ignition, 0, 21.26, 21.5),
-        (Parameter::Ignition, 0, -25.25, -25.5),
-        (Parameter::Ignition, 0, f64::MAX, 63.5),
-        (Parameter::Ignition, 0, -f64::MAX, -64.0),
-        (Parameter::FanOff, 0, 216.0, 215.0),
-        (Parameter::FanOff, 0, -500.0, -40.0),
-        (Parameter::Idle, 1, 956.0, 960.0),
+        (IGNITION, 0, 21.26, 21.5),
+        (IGNITION, 0, -25.25, -25.5),
+        (IGNITION, 0, f64::MAX, 63.5),
+        (IGNITION, 0, -f64::MAX, -64.0),
+        (FAN_OFF, 0, 216.0, 215.0),
+        (FAN_OFF, 0, -500.0, -40.0),
+        (IDLE, 1, 956.0, 960.0),
     ] {
-        image.set(parameter, index, input).unwrap();
-        assert_eq!(image.value(parameter, index), Some(expected));
+        calibration(&image, parameter)
+            .set(&mut image, index, input)
+            .unwrap();
+        assert_eq!(
+            calibration(&image, parameter).value(&image, index),
+            Some(expected)
+        );
     }
 }

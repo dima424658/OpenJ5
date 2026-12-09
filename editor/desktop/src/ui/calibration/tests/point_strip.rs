@@ -1,3 +1,4 @@
+use super::super::cells::CellRange;
 use super::super::curve_plot::CurvePlot;
 use super::*;
 use crate::ui::style::SELECTED_CELL;
@@ -22,11 +23,13 @@ fn curve_labels_round_and_colored_cells_fit_on_one_line() {
             .show(ui, 1, None);
             show(
                 ui,
-                "curve points",
+                0,
                 ["-40 °C", "-35 °C", "-30 °C"].map(str::to_owned),
                 &values,
-                1,
-                Some(CellRange::single(1)),
+                Cursor {
+                    index: 1,
+                    range: Some(CellRange::single(1)),
+                },
                 true,
             );
         });

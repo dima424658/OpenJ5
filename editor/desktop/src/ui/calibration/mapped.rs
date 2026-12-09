@@ -1,38 +1,29 @@
-use super::cells::{self, CellRange, Cursor};
-use super::curve_plot::{CurveAction, CurvePlot};
+use super::cells::Cursor;
+use super::curve::{Curve, Scale};
 use super::labels::{format_table_value, trim_decimal};
-use super::point_strip;
 use super::surface::Surface;
 use super::{inspector, scalar, table};
-use crate::ui::style::{self, ACCENT};
-use crate::ui::theme;
+use crate::ui::style::ACCENT;
 use eframe::egui::{self, Ui};
 use inspector::{CellDetails, ValueAction};
 use janvar_editor::firmware::{Image, MapCalibration, MappedError};
 use janvar_editor::j5::Entry;
-use std::ops::Range;
 
-const INPUT_ID: &str = "mapped calibration value";
+pub(in crate::ui) const INPUT_ID: &str = "mapped calibration value";
 
+#[derive(Default)]
 pub struct MappedEditor {
     target: Option<(usize, usize)>,
     input: String,
-    full_x_range: bool,
-    full_y_range: bool,
-}
-
-impl Default for MappedEditor {
-    fn default() -> Self {
-        Self {
-            target: None,
-            input: String::new(),
-            full_x_range: true,
-            full_y_range: true,
-        }
-    }
+    curve_scale: Scale,
 }
 
 impl MappedEditor {
+    #[cfg(test)]
+    pub(in crate::ui) fn test_input(&self) -> &str {
+        &self.input
+    }
+
     pub fn reset(&mut self) {
         self.target = None;
     }
@@ -166,7 +157,6 @@ impl MappedEditor {
             .map(|i| calibration.value(image, i).expect("valid node"))
             .collect();
         let columns = calibration.shape()[0];
-        let (min, max) = theme::value_range(&values);
         let rows = calibration.shape().get(1).copied().unwrap_or(1);
         let axis_captions = || {
             [0, 1].map(|axis| {
@@ -185,13 +175,15 @@ impl MappedEditor {
                 &values,
                 cursor.index,
                 [x.as_deref().unwrap_or(""), y.as_deref().unwrap_or(""), unit],
-            ) {
-                selection.apply(cursor, false);
+            ) && let Some(index) = selection.apply(cursor, false)
+                && writable
+            {
+                self.focus_cell(ui, (entry.offset, index), values[index]);
             }
             return Ok(());
         }
 
-        if calibration.shape().len() == 1 {
+        let selection = if calibration.shape().len() == 1 {
             let coordinates: Option<Vec<_>> = (0..columns)
                 .map(|index| entry.axis_value(image, 0, index))
                 .collect();
@@ -206,180 +198,68 @@ impl MappedEditor {
             };
             let x_is_physical = physical.is_some();
             let x = physical.unwrap_or_else(|| (1..=columns).map(|i| i as f64).collect());
-            if show_graph && values.len() >= 2 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_enabled_ui(values.len() > 2, |ui| {
-                        ui.checkbox(&mut self.full_x_range, "Полная шкала X")
-                            .on_hover_text(
-                                "Показывает всю кривую. Снимите флажок, чтобы приблизить выбранную точку.",
-                            );
-                    });
-                    ui.checkbox(&mut self.full_y_range, "Полная шкала Y");
-                });
-                let visible = visible_curve_nodes(columns, cursor.index, self.full_x_range);
-                let bounds = if self.full_y_range || min == max {
-                    calibration.value_bounds()
-                } else {
-                    let padding = (max - min) * style::plot::MAPPED_Y_PADDING_RATIO;
-                    (min - padding, max + padding)
-                };
-                let plot = CurvePlot {
-                    x: &x[visible.clone()],
-                    y: &values[visible.clone()],
-                    labels: [x_label, unit],
-                    bounds,
-                };
-                let action = ui
-                    .push_id((entry.offset, cursor.index), |ui| {
-                        plot.show(
-                            ui,
-                            cursor.index - visible.start,
-                            writable.then(|| calibration.value_bounds()),
-                        )
-                    })
-                    .inner;
-                match action {
-                    Some(CurveAction::Select(index)) => cursor.select(visible.start + index, false),
-                    Some(CurveAction::SetValue(value)) => {
-                        calibration
-                            .set(image, cursor.index, value)
-                            .map_err(|error| error.to_string())?;
-                        values[cursor.index] =
-                            calibration.value(image, cursor.index).expect("valid node");
-                        self.input = values[cursor.index].to_string();
-                        ui.ctx().request_repaint();
+            let coordinates = x
+                .iter()
+                .map(|&coordinate| {
+                    let coordinate = format_table_value(coordinate);
+                    if !x_is_physical {
+                        format!("#{coordinate}")
+                    } else if x_label.starts_with("Температур") {
+                        format!("{coordinate} °C")
+                    } else {
+                        coordinate
                     }
-                    None => {}
-                }
-            } else if show_graph {
-                ui.label(theme::caption(x_label));
-            }
-            let coordinates = x.iter().map(|&coordinate| {
-                let coordinate = format_table_value(coordinate);
-                if !x_is_physical {
-                    format!("#{coordinate}")
-                } else if x_label.starts_with("Температур") {
-                    format!("{coordinate} °C")
-                } else {
-                    coordinate
-                }
-            });
-            let range = if show_graph {
-                Some(CellRange::single(cursor.index))
-            } else {
-                cursor.range
-            };
-            if let Some(selection) = point_strip::show(
-                ui,
-                entry.offset,
+                })
+                .collect();
+            let curve = Curve {
+                entry_offset: entry.offset,
+                x: &x,
+                values: &mut values,
                 coordinates,
-                &values,
-                cursor.index,
-                range,
-                !show_graph,
-            ) {
-                let extend = !show_graph && ui.input(|input| input.modifiers.shift);
-                if let Some(index) = selection.apply(cursor, extend)
-                    && writable
-                {
-                    self.focus_cell(ui, (entry.offset, index), values[index]);
-                }
+                labels: [x_label, unit],
+                limits: calibration.value_bounds(),
+                writable,
+            };
+            curve.show(
+                ui,
+                *cursor,
+                show_graph.then_some(&mut self.curve_scale),
+                |index, value| {
+                    calibration
+                        .set(image, index, value)
+                        .map_err(|error| error.to_string())?;
+                    let value = calibration.value(image, index).expect("valid node");
+                    self.input = value.to_string();
+                    Ok(value)
+                },
+            )?
+        } else {
+            let captions = axis_captions();
+            table::Grid {
+                entry_offset: entry.offset,
+                x: (0..columns)
+                    .map(|index| axis_coordinate(entry, image, 0, index))
+                    .collect(),
+                y: (0..rows)
+                    .map(|index| axis_coordinate(entry, image, 1, index))
+                    .collect(),
+                captions: captions.each_ref().map(|label| label.as_deref()),
+                values: &values,
+                unit,
             }
-            if !show_graph {
-                table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
+            .show(ui, *cursor, format_table_value, |index| table::CellInfo {
+                changed: calibration.saved_value(image, index) != Some(values[index]),
+                tooltip: values[index].to_string(),
+            })
+        };
+        if let Some(selection) = selection {
+            let extend = !show_graph && ui.input(|input| input.modifiers.shift);
+            if let Some(index) = selection.apply(cursor, extend)
+                && writable
+            {
+                self.focus_cell(ui, (entry.offset, index), values[index]);
             }
-            return Ok(());
         }
-        let x_labels: Vec<_> = (0..columns)
-            .map(|index| axis_coordinate(entry, image, 0, index))
-            .collect();
-        let y_labels: Vec<_> = (0..rows)
-            .map(|index| axis_coordinate(entry, image, 1, index))
-            .collect();
-        let values_text: Vec<_> = values.iter().copied().map(format_table_value).collect();
-        let row_header_width = table::axis_width(
-            ui,
-            std::iter::once("Y / X").chain(y_labels.iter().map(String::as_str)),
-        )
-        .max(style::table::MIN_AXIS_WIDTH);
-        let fit_width = (ui.available_width() - row_header_width) / columns as f32;
-        let column_width =
-            table::axis_width(ui, x_labels.iter().chain(&values_text).map(String::as_str))
-                .max(fit_width);
-        let axes = cursor.range.map(|range| range.axes(columns));
-        let range = cursor.range;
-        let selected = cursor.index;
-        let reveal_selected = cells::selection_moved(ui, entry.offset, selected);
-        let captions = axis_captions();
-        table::axis_captions(ui, captions.each_ref().map(|label| label.as_deref()));
-        egui::ScrollArea::both()
-            .id_salt(entry.offset)
-            .max_height((ui.available_height() - style::table::MAPPED_GRID_RESERVE).max(0.0))
-            .show(ui, |ui| {
-                let mut drag = cells::GridDrag::new(ui);
-                egui::Grid::new("mapped values")
-                    .spacing(egui::Vec2::ZERO)
-                    .show(ui, |ui| {
-                        table::axis_cell(ui, "Y / X", false, row_header_width);
-                        for (column, label) in x_labels.iter().enumerate() {
-                            let active = axes.as_ref().is_some_and(|[x, _]| x.contains(&column));
-                            table::axis_cell(ui, label, active, column_width);
-                        }
-                        ui.end_row();
-                        for (row, label) in y_labels.iter().enumerate() {
-                            let active = axes.as_ref().is_some_and(|[_, y]| y.contains(&row));
-                            table::axis_cell(ui, label, active, row_header_width);
-                            for (column, x_label) in x_labels.iter().enumerate() {
-                                let index = row * columns + column;
-                                let value = values[index];
-                                let active =
-                                    range.is_some_and(|range| range.contains(index, columns));
-                                let fill = table::range_fill(
-                                    active,
-                                    theme::heat(theme::normalize(value, min, max)),
-                                );
-                                let value_text = &values_text[index];
-                                let response = table::grid_value_cell(
-                                    ui,
-                                    value_text,
-                                    fill,
-                                    column_width,
-                                    style::CONTROL_HEIGHT,
-                                )
-                                .on_hover_text(value.to_string());
-                                drag.track(index, &response);
-                                let current = index == selected;
-                                let activated = table::grid_cell(
-                                    ui.painter(),
-                                    &response,
-                                    current,
-                                    active,
-                                    reveal_selected,
-                                    axes.as_ref().is_some_and(|[x, y]| {
-                                        x.contains(&column) || y.contains(&row)
-                                    }),
-                                    || {
-                                        format!("X {x_label}, Y {label}, {value_text} {unit}")
-                                            .trim_end()
-                                            .to_owned()
-                                    },
-                                );
-                                if activated {
-                                    let extend = ui.input(|input| input.modifiers.shift);
-                                    cursor.select(index, extend);
-                                    if response.double_clicked() && !extend && writable {
-                                        self.focus_cell(ui, (entry.offset, index), value);
-                                    }
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-                if let Some(selection) = drag.finish(ui, *cursor) {
-                    selection.apply(cursor, false);
-                }
-            });
-        table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
         Ok(())
     }
 }
@@ -397,15 +277,6 @@ fn value_unit<'a>(entry: &'a Entry, calibration: &MapCalibration) -> &'a str {
     } else {
         ""
     }
-}
-
-fn visible_curve_nodes(count: usize, selected: usize, full_scale: bool) -> Range<usize> {
-    if full_scale {
-        return 0..count;
-    }
-    let width = count.div_ceil(2).max(2);
-    let start = selected.saturating_sub(width / 2).min(count - width);
-    start..start + width
 }
 
 pub fn format_value(value: f64) -> String {

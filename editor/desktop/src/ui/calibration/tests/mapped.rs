@@ -1,46 +1,13 @@
 use super::*;
-
-#[test]
-fn zoomed_curve_keeps_the_selected_node_visible_at_both_ends() {
-    assert_eq!(visible_curve_nodes(39, 25, true), 0..39);
-    assert_eq!(visible_curve_nodes(39, 0, false), 0..20);
-    assert_eq!(visible_curve_nodes(39, 15, false), 5..25);
-    assert_eq!(visible_curve_nodes(39, 38, false), 19..39);
-    assert_eq!(visible_curve_nodes(2, 1, false), 0..2);
-}
-
-#[test]
-fn mapped_cells_have_equal_width_for_different_number_lengths() {
-    let context = egui::Context::default();
-    context
-        .run_ui(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let widths = [0.0, 0.6015625, -0.0001, 65_535.0, -123_456.75].map(|value| {
-                        table::grid_value_cell(
-                            ui,
-                            &format_table_value(value),
-                            crate::ui::style::BG,
-                            64.0,
-                            25.0,
-                        )
-                        .rect
-                        .width()
-                    });
-                    assert_eq!(widths, [64.0; 5]);
-                });
-            });
-        })
-        .drop_without_applying_deltas();
-}
+use crate::ui::style;
 
 #[test]
 fn mapped_table_places_axis_values_in_the_header_row_and_column() {
-    use crate::demo;
+    use crate::ui::tests::SAMPLE;
 
     let context = egui::Context::default();
-    let mut image = Image::new(demo::SAMPLE.to_vec()).unwrap();
-    let (catalog, _) = demo::reference(image.profile()).unwrap();
+    let mut image = Image::new(SAMPLE.to_vec()).unwrap();
+    let (catalog, _) = crate::ui::firmware::bundled_reference(image.profile()).unwrap();
     let entry = catalog
         .entries()
         .iter()
@@ -85,7 +52,9 @@ fn mapped_table_places_axis_values_in_the_header_row_and_column() {
                 if rect.rect.center().y == y.y
                     && rect.rect.center().x > corner.x
                     && rect.rect.height()
-                        == style::CONTROL_HEIGHT - 2.0 * style::table::CELL_INSET
+                        >= style::CONTROL_HEIGHT - 2.0 * style::table::CELL_INSET
+                    && rect.rect.height()
+                        <= style::table::MAX_ROW_HEIGHT - 2.0 * style::table::CELL_INSET
                     && rect.stroke == egui::Stroke::NONE =>
             {
                 Some(rect.rect)
@@ -96,7 +65,54 @@ fn mapped_table_places_axis_values_in_the_header_row_and_column() {
     assert_eq!(cells.len(), entry.shape[0]);
     assert!(
         cells
+            .iter()
+            .all(|cell| (cell.width() - cells[0].width()).abs() < 0.1)
+    );
+    assert!(
+        cells
             .windows(2)
             .all(|pair| { (pair[1].left() - pair[0].right() - 2.0).abs() < 0.1 })
     );
+}
+
+#[test]
+fn mapped_surface_shows_the_value_range() {
+    let context = egui::Context::default();
+    let mut image = Image::new(crate::ui::tests::SAMPLE.to_vec()).unwrap();
+    let (catalog, _) = crate::ui::firmware::bundled_reference(image.profile()).unwrap();
+    let entry = catalog
+        .entries()
+        .iter()
+        .find(|entry| entry.address == Some(0x83BA))
+        .unwrap();
+    let calibration = entry.numeric(&image).unwrap();
+    let max = (0..calibration.count())
+        .map(|index| calibration.value(&image, index).unwrap())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let legend = format!(
+        "{} {}",
+        format_table_value(max),
+        value_unit(entry, &calibration)
+    );
+    let mut editor = MappedEditor::default();
+    let mut cursor = Cursor::default();
+    let mut surface = Surface::default();
+    let mut output = context.run_ui(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            editor
+                .show(
+                    ui,
+                    &mut image,
+                    entry,
+                    &mut cursor,
+                    false,
+                    Some(&mut surface),
+                )
+                .unwrap();
+        });
+    });
+    output.textures_delta.clear();
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape, egui::Shape::Text(text) if text.galley.text() == legend.trim_end()
+    )));
 }

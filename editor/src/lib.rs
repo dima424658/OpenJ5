@@ -4,12 +4,14 @@
 //! calculation, and CTM parsers. It can be used without a desktop environment.
 //!
 //! ```no_run
-//! use janvar_editor::firmware::{Image, Parameter, SaveMode};
+//! use janvar_editor::{firmware::{Image, SaveMode}, j5::Catalog};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let bytes = std::fs::read("original.bin")?;
 //! let mut image = Image::new(bytes)?;
-//! image.set(Parameter::FanOn, 0, 102.0)?;
+//! let map = Catalog::parse(&std::fs::read("calibrations.j5")?)?;
+//! let index = map.find([0x03, 0xD9, 0xCA, 0x09]).ok_or("Fan-on threshold missing")?;
+//! map.entries()[index].numeric(&image)?.set(&mut image, 0, 102.0)?;
 //! image.save("edited.bin".as_ref(), SaveMode::Create)?;
 //! # Ok(())
 //! # }
@@ -19,3 +21,7 @@ pub mod firmware;
 pub mod j5;
 
 pub mod lin;
+
+#[cfg(test)]
+#[path = "tests/fixtures.rs"]
+mod test_fixtures;

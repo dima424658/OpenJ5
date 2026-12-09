@@ -9,16 +9,16 @@ use eframe::egui::{
 use std::f32::consts::FRAC_PI_2;
 
 pub enum CurveAction {
-    Select(usize),
+    Select { index: usize, edit: bool },
     SetValue(f64),
 }
 
-pub struct PointDrag {
+struct PointDrag {
     pub value: f64,
     pub released: bool,
 }
 
-pub fn drag_point(
+fn drag_point(
     ui: &mut Ui,
     id: Id,
     point: Pos2,
@@ -63,7 +63,8 @@ pub struct CurvePlot<'a> {
     pub bounds: (f64, f64),
 }
 
-pub(super) fn allocate_plot(ui: &mut Ui, layout: style::Layout) -> (Response, Painter, Rect) {
+fn allocate_plot(ui: &mut Ui) -> (Response, Painter, Rect) {
+    let layout = style::LAYOUT;
     let size = vec2(
         ui.available_width(),
         (ui.available_height() - layout.reserved_height).clamp(layout.height.0, layout.height.1),
@@ -77,7 +78,7 @@ pub(super) fn allocate_plot(ui: &mut Ui, layout: style::Layout) -> (Response, Pa
     (response, painter, rect)
 }
 
-pub(super) fn paint_curve(painter: &Painter, points: &[Pos2], show_points: bool) {
+fn paint_curve(painter: &Painter, points: &[Pos2], show_points: bool) {
     painter.add(Shape::line(
         points.to_vec(),
         Stroke::new(style::CURVE_LINE_WIDTH, MINT),
@@ -89,7 +90,7 @@ pub(super) fn paint_curve(painter: &Painter, points: &[Pos2], show_points: bool)
     }
 }
 
-pub(super) fn draw_y_axis(
+fn draw_y_axis(
     painter: &Painter,
     mut plot: Rect,
     bounds: (f64, f64),
@@ -149,7 +150,7 @@ impl CurvePlot<'_> {
         selected: usize,
         edit_bounds: Option<(f64, f64)>,
     ) -> Option<CurveAction> {
-        let (response, painter, rect) = allocate_plot(ui, style::MAPPED_LAYOUT);
+        let (response, painter, rect) = allocate_plot(ui);
         let (y0, y1) = self.bounds;
         let rect = draw_y_axis(
             &painter,
@@ -224,7 +225,7 @@ impl CurvePlot<'_> {
         });
         let value = drag.as_ref().map_or(self.y[selected], |drag| drag.value);
         points[selected].y = py(value).clamp(rect.top(), rect.bottom());
-        let show_points = rect.width() / points.len() as f32 >= style::MAPPED_POINT_SPACING;
+        let show_points = rect.width() / points.len() as f32 >= style::MIN_POINT_SPACING;
         paint_curve(&painter, &points, show_points);
         if let Some(drag) = drag.filter(|drag| drag.released) {
             return Some(CurveAction::SetValue(drag.value));
@@ -232,7 +233,8 @@ impl CurvePlot<'_> {
         response
             .interact_pointer_pos()
             .filter(|pointer| {
-                response.clicked() && rect.expand(style::MAPPED_CLICK_MARGIN).contains(*pointer)
+                (response.clicked() || response.double_clicked())
+                    && rect.expand(style::CLICK_MARGIN).contains(*pointer)
             })
             .and_then(|pointer| {
                 points
@@ -241,7 +243,10 @@ impl CurvePlot<'_> {
                     .min_by(|(_, a), (_, b)| {
                         (a.x - pointer.x).abs().total_cmp(&(b.x - pointer.x).abs())
                     })
-                    .map(|(i, _)| CurveAction::Select(i))
+                    .map(|(index, _)| CurveAction::Select {
+                        index,
+                        edit: response.double_clicked(),
+                    })
             })
     }
 }

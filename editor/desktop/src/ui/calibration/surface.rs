@@ -1,3 +1,4 @@
+use super::labels::format_table_value;
 use super::table;
 use crate::ui::Selection;
 use crate::ui::style::{BG, LINE, SELECTED_CELL};
@@ -5,7 +6,6 @@ use crate::ui::style::{BORDER, CAPTION_TEXT, PANEL_RADIUS, surface as style};
 use crate::ui::theme;
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
 use eframe::egui::{Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, vec2};
-use janvar_editor::firmware::{Image, Parameter};
 
 pub struct Surface {
     azimuth: f32,
@@ -43,39 +43,6 @@ impl Projector {
 }
 
 impl Surface {
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        image: &Image,
-        parameter: Parameter,
-        selected: usize,
-    ) -> Option<Selection> {
-        let [columns, rows] = *parameter.spec().shape else {
-            return None;
-        };
-        let values: Vec<_> = (0..parameter.count())
-            .map(|index| crate::ui::current(image, parameter, index))
-            .collect();
-        let selection = self.show_values(
-            ui,
-            [columns, rows],
-            &values,
-            selected,
-            [
-                "об/мин",
-                if parameter == Parameter::Ignition {
-                    "мг/цикл"
-                } else {
-                    "строка"
-                },
-                parameter.spec().unit,
-            ],
-        );
-        let (min, max) = theme::value_range(&values);
-        table::legend(ui, parameter, min, max);
-        selection
-    }
-
     pub fn show_values(
         &mut self,
         ui: &mut Ui,
@@ -242,6 +209,11 @@ impl Surface {
                 Stroke::new(style::OVERLAY_LINE_WIDTH, BG),
             );
         }
+        table::value_legend(
+            ui,
+            [format_table_value(min), format_table_value(max)],
+            axes[2],
+        );
         picked.map(|index| Selection::Cell {
             index,
             edit: response.double_clicked(),

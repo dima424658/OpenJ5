@@ -1,4 +1,33 @@
 use super::*;
+use janvar_editor::firmware::MapCalibration;
+
+pub(super) const IGNITION: [u8; 4] = [0x32, 0x28, 0x79, 0x9F];
+pub(super) const IDLE: [u8; 4] = [0xD5, 0x1C, 0xF6, 0x10];
+pub(super) const FAN_ON: [u8; 4] = [0x03, 0xD9, 0xCA, 0x09];
+
+pub(super) const SAMPLE: &[u8] = include_bytes!("../../../../../bins/J5v05l19.bin");
+
+pub(super) fn sample_editor(ctx: &egui::Context) -> Editor {
+    let mut editor = Editor::new(ctx, None, None);
+    let image = Image::new(SAMPLE.to_vec()).unwrap();
+    let (catalog, name) = super::firmware::bundled_reference(image.profile()).unwrap();
+    editor.passport.sync(&image);
+    editor.image = Some(image);
+    editor.set_catalog(catalog, name.into());
+    editor.view = View::Passport;
+    editor
+}
+
+pub(super) fn calibration(image: &Image, catalog: &Catalog, id: [u8; 4]) -> MapCalibration {
+    catalog.entries()[catalog.find(id).unwrap()]
+        .numeric(image)
+        .unwrap()
+}
+
+pub(super) fn select_calibration(editor: &mut Editor, id: [u8; 4], cell: usize) {
+    editor.select(editor.catalog.find(id).unwrap());
+    editor.cursor.index = cell;
+}
 
 fn frame(editor: &mut Editor, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
     frame_with_modifiers(editor, ctx, events, Modifiers::NONE)
@@ -63,8 +92,8 @@ fn workbench_follows_the_calibration_panel_divider() {
     use egui::containers::panel::PanelState;
 
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Ignition, 17);
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IGNITION, 17);
     frame(&mut editor, &ctx, Vec::new());
 
     let panel = |id| {
@@ -99,22 +128,22 @@ fn workbench_follows_the_calibration_panel_divider() {
 #[test]
 fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Ignition, 17);
-    let parameter = Parameter::Ignition;
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IGNITION, 17);
+    let table = calibration(editor.image.as_ref().unwrap(), &editor.catalog, IGNITION);
     let indices = [0, 1, 2, 3, 16, 17, 18, 19];
-    editor
-        .image
+    table
         .set_cells(
-            parameter,
+            editor.image.as_mut().unwrap(),
             indices
                 .into_iter()
                 .zip([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
         )
         .unwrap();
-    let values = |editor: &Editor| indices.map(|i| current(&editor.image, parameter, i));
+    let values =
+        |editor: &Editor| indices.map(|i| table.value(editor.image.as_ref().unwrap(), i).unwrap());
     let before = values(&editor);
-    let before_paste = editor.image.bytes().to_vec();
+    let before_paste = editor.image.as_ref().unwrap().bytes().to_vec();
 
     frame(&mut editor, &ctx, vec![egui::Event::Paste("5 6".into())]);
     assert_eq!(values(&editor), [5.0, 6.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
@@ -136,15 +165,21 @@ fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
             .collect::<Vec<_>>()
     };
     let cell_at = |value: &str, row: usize| {
-        let row_label = editor.image.load_axis(row).unwrap().to_string();
+        let row_label = editor
+            .image
+            .as_ref()
+            .unwrap()
+            .load_axis(row)
+            .unwrap()
+            .to_string();
         let row_y = text_positions(&row_label)[0].y;
         text_positions(value)
             .into_iter()
             .find(|pos| (pos.y - row_y).abs() < 1.0)
             .unwrap()
     };
-    let start = cell_at("2.0", 0);
-    let end = cell_at("7.0", 1);
+    let start = cell_at("2", 0);
+    let end = cell_at("7", 1);
     for (point, modifiers) in [(start, Modifiers::NONE), (end, Modifiers::SHIFT)] {
         let button = |pressed| egui::Event::PointerButton {
             pos: point,
@@ -191,14 +226,20 @@ fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
         vec![egui::Event::Paste("5 6\n7 8".into())],
     );
     assert!(editor.error.is_none());
-    assert_eq!(current(&editor.image, parameter, 15), 5.0);
-    assert_eq!(current(&editor.image, parameter, 31), 7.0);
+    assert_eq!(
+        table.value(editor.image.as_ref().unwrap(), 15).unwrap(),
+        5.0
+    );
+    assert_eq!(
+        table.value(editor.image.as_ref().unwrap(), 31).unwrap(),
+        7.0
+    );
     assert_eq!(editor.cursor.range.unwrap().axes(16), [15..=15, 0..=1]);
     assert_eq!(values(&editor), before);
     editor.undo();
-    assert_eq!(editor.image.bytes(), before_paste);
+    assert_eq!(editor.image.as_ref().unwrap().bytes(), before_paste);
 
-    let last = parameter.count() - 1;
+    let last = table.count() - 1;
     editor.cursor.select(last, false);
     frame(
         &mut editor,
@@ -206,10 +247,13 @@ fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
         vec![egui::Event::Paste("5 6\n7 8".into())],
     );
     assert!(editor.error.is_none());
-    assert_eq!(current(&editor.image, parameter, last), 5.0);
+    assert_eq!(
+        table.value(editor.image.as_ref().unwrap(), last).unwrap(),
+        5.0
+    );
     assert_eq!(editor.cursor.range.unwrap().axes(16), [15..=15, 15..=15]);
     editor.undo();
-    assert_eq!(editor.image.bytes(), before_paste);
+    assert_eq!(editor.image.as_ref().unwrap().bytes(), before_paste);
     editor.undo();
     assert!(!editor.dirty());
 }
@@ -217,7 +261,7 @@ fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
 #[test]
 fn pasting_a_block_into_a_mapped_table_is_atomic() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
+    let mut editor = sample_editor(&ctx);
     let entry = editor
         .catalog
         .entries()
@@ -226,19 +270,22 @@ fn pasting_a_block_into_a_mapped_table_is_atomic() {
         .unwrap();
     editor.select(entry);
     let calibration = editor.catalog.entries()[entry]
-        .numeric(&editor.image)
+        .numeric(editor.image.as_ref().unwrap())
         .unwrap();
     let columns = calibration.shape()[0];
     let values = |image: &Image| {
         [0, 1, columns, columns + 1].map(|index| calibration.value(image, index).unwrap())
     };
-    let before = values(&editor.image);
+    let before = values(editor.image.as_ref().unwrap());
     let output = frame(
         &mut editor,
         &ctx,
         vec![egui::Event::Paste("0.25\t0,75\n0.5\t0.125".into())],
     );
-    assert_eq!(values(&editor.image), [0.25, 0.75, 0.5, 0.125]);
+    assert_eq!(
+        values(editor.image.as_ref().unwrap()),
+        [0.25, 0.75, 0.5, 0.125]
+    );
     let cell = |label: &str| {
         output
             .shapes
@@ -262,22 +309,25 @@ fn pasting_a_block_into_a_mapped_table_is_atomic() {
     assert_eq!(editor.cursor.range.unwrap().axes(columns), [0..=1, 0..=1]);
     assert_eq!(editor.cursor.index, columns + 1);
     editor.undo();
-    assert_eq!(values(&editor.image), before);
-    assert!(!editor.image.can_undo());
+    assert_eq!(values(editor.image.as_ref().unwrap()), before);
+    assert!(!editor.image.as_ref().unwrap().can_undo());
     frame(
         &mut editor,
         &ctx,
         vec![egui::Event::Paste("0.25 NaN".into())],
     );
     assert!(editor.error.is_some());
-    assert_eq!(values(&editor.image), before);
-    assert!(!editor.image.can_undo());
+    assert_eq!(values(editor.image.as_ref().unwrap()), before);
+    assert!(!editor.image.as_ref().unwrap().can_undo());
 }
 
 #[test]
 fn footer_shows_file_details_and_opens_checksums_on_click() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("opened.bin");
+    std::fs::write(&path, SAMPLE).unwrap();
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
+    let mut editor = Editor::new(&ctx, Some(path), None);
     let text_position = |output: &egui::FullOutput, label: &str| {
         output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => {
@@ -290,8 +340,7 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
     let output = frame(&mut editor, &ctx, Vec::new());
     let status = text_position(&output, "Суммы сходятся").unwrap();
     for label in [
-        "Встроенный пример · J5v05l19.bin",
-        "Открыть BIN…",
+        "BIN · opened.bin",
         "Карта · J5V05L19_738.j5",
         "CTP 3.21.0738",
     ] {
@@ -320,8 +369,8 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
 #[test]
 fn dragging_along_a_curve_table_selects_a_contiguous_range() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Idle, 0);
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IDLE, 0);
     let output = frame(&mut editor, &ctx, Vec::new());
     let cell_below = |label: &str| {
         output
@@ -338,17 +387,20 @@ fn dragging_along_a_curve_table_selects_a_contiguous_range() {
     let coordinate = |index| {
         format!(
             "{} °C",
-            janvar_editor::firmware::idle_temperature(index).unwrap()
+            editor.catalog.entries()[editor.selected]
+                .axis_value(editor.image.as_ref().unwrap(), 0, index)
+                .unwrap()
         )
     };
-    drag_grid(
-        &mut editor,
-        &ctx,
-        cell_below(&coordinate(1)),
-        cell_below(&coordinate(4)),
-    );
+    let start = cell_below(&coordinate(1));
+    let end = cell_below(&coordinate(4));
+    drag_grid(&mut editor, &ctx, start, end);
     assert_eq!(
-        editor.cursor.range.unwrap().axes(Parameter::Idle.count()),
+        editor
+            .cursor
+            .range
+            .unwrap()
+            .axes(calibration(editor.image.as_ref().unwrap(), &editor.catalog, IDLE).count()),
         [1..=4, 0..=0]
     );
 }
@@ -356,21 +408,21 @@ fn dragging_along_a_curve_table_selects_a_contiguous_range() {
 #[test]
 fn typing_on_a_selected_table_cell_can_be_cancelled_or_applied() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Ignition, 17);
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IGNITION, 17);
     frame(&mut editor, &ctx, Vec::new());
     assert_eq!(editor.cached_change_count(), 0);
 
     frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
-    assert_eq!(editor.input, "-25,3");
+    assert_eq!(editor.mapped.test_input(), "-25,3");
     assert!(!editor.dirty());
     frame(&mut editor, &ctx, vec![key(Key::Escape)]);
-    assert_eq!(editor.input, "21.0");
+    assert_eq!(editor.mapped.test_input(), "21");
     assert!(!editor.dirty());
 
     frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
     frame(&mut editor, &ctx, vec![key(Key::Enter)]);
-    assert_eq!(editor.input, "-25.5");
+    assert_eq!(editor.mapped.test_input(), "-25.5");
     assert_eq!(editor.cached_change_count(), 1);
     editor.undo();
     assert_eq!(editor.cached_change_count(), 0);
@@ -381,15 +433,15 @@ fn typing_on_a_selected_table_cell_can_be_cancelled_or_applied() {
 #[test]
 fn focused_ignition_cell_moves_selection_and_focus_with_arrow_keys() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Ignition, 17);
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IGNITION, 17);
     let output = frame(&mut editor, &ctx, Vec::new());
     let position = output
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
             egui::Shape::Text(text)
-                if text.galley.text() == "21.0" && (260.0..450.0).contains(&text.pos.x) =>
+                if text.galley.text() == "21" && (260.0..450.0).contains(&text.pos.x) =>
             {
                 Some(text.pos + text.galley.size() * 0.5)
             }
@@ -418,15 +470,23 @@ fn focused_ignition_cell_moves_selection_and_focus_with_arrow_keys() {
 fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("readonly.bin");
-    let mut bytes = demo::SAMPLE.to_vec();
+    let mut bytes = SAMPLE.to_vec();
     bytes[0x600a..0x600e].copy_from_slice(b"J5.1");
     bytes[0x6020..0x6028].copy_from_slice(b"J5REVIEW");
     bytes[0x80] ^= 1;
     std::fs::write(&path, bytes).unwrap();
     let ctx = egui::Context::default();
     let mut editor = Editor::new(&ctx, Some(path), None);
-    assert!(!editor.image.can_edit_map());
-    assert!(editor.image.checksums().iter().any(|sum| !sum.valid()));
+    assert!(!editor.image.as_ref().unwrap().can_edit_map());
+    assert!(
+        editor
+            .image
+            .as_ref()
+            .unwrap()
+            .checksums()
+            .iter()
+            .any(|sum| !sum.valid())
+    );
     let output = frame(&mut editor, &ctx, Vec::new());
     for label in ["Суммы не сходятся · только просмотр", "Выбрать карту…"]
     {
@@ -442,7 +502,7 @@ fn read_only_bin_reports_checksum_mismatch_and_offers_map_picker() {
 #[test]
 fn mapped_curve_supports_keyboard_entry_and_one_undo_per_drag() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
+    let mut editor = sample_editor(&ctx);
     let index = editor
         .catalog
         .entries()
@@ -451,7 +511,6 @@ fn mapped_curve_supports_keyboard_entry_and_one_undo_per_drag() {
         .unwrap();
     editor.select(index);
     let output = frame(&mut editor, &ctx, Vec::new());
-    assert!(editor.parameter().is_none());
     assert_eq!(editor.cursor.index, 0);
     frame(&mut editor, &ctx, vec![key(Key::ArrowRight)]);
     assert_eq!(editor.cursor.index, 1);
@@ -500,6 +559,43 @@ fn mapped_curve_supports_keyboard_entry_and_one_undo_per_drag() {
         &shape.shape,
         egui::Shape::Circle(circle) if circle.fill == style::SELECTED_CELL
     )));
+    assert_curve_drag_is_undoable(&mut editor, &ctx, &output);
+
+    frame(&mut editor, &ctx, vec![egui::Event::Text("100".into())]);
+    frame(&mut editor, &ctx, vec![key(Key::Escape)]);
+    assert!(!editor.dirty());
+    frame(&mut editor, &ctx, vec![egui::Event::Text("100".into())]);
+    frame(&mut editor, &ctx, vec![key(Key::Enter)]);
+    let calibration = editor.catalog.entries()[index]
+        .numeric(editor.image.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(
+        calibration.value(editor.image.as_ref().unwrap(), 0),
+        Some(35.0 * calibration.step())
+    );
+}
+
+#[test]
+fn idle_curve_uses_the_shared_graph_controls_and_dragging() {
+    let ctx = egui::Context::default();
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IDLE, 0);
+    editor.view = View::Graph;
+    let output = frame(&mut editor, &ctx, Vec::new());
+    for label in ["Полная шкала X", "Полная шкала Y", "Температура, град.С"]
+    {
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text() == label
+        )));
+    }
+    assert_curve_drag_is_undoable(&mut editor, &ctx, &output);
+}
+
+fn assert_curve_drag_is_undoable(
+    editor: &mut Editor,
+    ctx: &egui::Context,
+    output: &egui::FullOutput,
+) {
     let point = output
         .shapes
         .iter()
@@ -515,47 +611,33 @@ fn mapped_curve_supports_keyboard_entry_and_one_undo_per_drag() {
         .expect("first curve point");
     let target = point - egui::vec2(0.0, 40.0);
     frame(
-        &mut editor,
-        &ctx,
+        editor,
+        ctx,
         vec![
             egui::Event::PointerMoved(point),
             pointer_button(point, true),
         ],
     );
-    frame(&mut editor, &ctx, vec![egui::Event::PointerMoved(target)]);
+    frame(editor, ctx, vec![egui::Event::PointerMoved(target)]);
     assert!(!editor.dirty());
-    frame(&mut editor, &ctx, vec![pointer_button(target, false)]);
+    frame(editor, ctx, vec![pointer_button(target, false)]);
     assert_eq!(editor.change_count(), 1);
     editor.undo();
-    assert!(!editor.image.can_undo());
+    assert!(!editor.image.as_ref().unwrap().can_undo());
     assert!(!editor.dirty());
-
-    frame(&mut editor, &ctx, vec![egui::Event::Text("100".into())]);
-    frame(&mut editor, &ctx, vec![key(Key::Escape)]);
-    assert!(!editor.dirty());
-    frame(&mut editor, &ctx, vec![egui::Event::Text("100".into())]);
-    frame(&mut editor, &ctx, vec![key(Key::Enter)]);
-    let calibration = editor.catalog.entries()[index]
-        .numeric(&editor.image)
-        .unwrap();
-    assert_eq!(
-        calibration.value(&editor.image, 0),
-        Some(35.0 * calibration.step())
-    );
 }
 
 #[test]
 fn editing_a_surface_node_through_inspector_updates_the_grid() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
-    editor.select_parameter(Parameter::Ignition, 17);
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, IGNITION, 17);
     frame(&mut editor, &ctx, Vec::new());
 
     editor.view = View::Surface;
-    editor.input.clear();
-    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(inspector::INPUT_ID)));
+    editor.start_table_input(&ctx);
     frame(&mut editor, &ctx, vec![egui::Event::Text("-25,3".into())]);
-    assert_eq!(editor.input, "-25,3");
+    assert_eq!(editor.mapped.test_input(), "-25,3");
     frame(
         &mut editor,
         &ctx,
@@ -567,21 +649,22 @@ fn editing_a_surface_node_through_inspector_updates_the_grid() {
             modifiers: Modifiers::NONE,
         }],
     );
-    assert_eq!(editor.image.bytes()[0x6AD9], 0xCD);
+    assert_eq!(editor.image.as_ref().unwrap().bytes()[0x6AD9], 0xCD);
     assert_eq!(editor.change_count(), 1);
 
     editor.view = View::Data;
     frame(&mut editor, &ctx, Vec::new());
-    assert_eq!(editor.input, "-25.5");
+    assert_eq!(editor.mapped.test_input(), "-25.5");
     assert_eq!(editor.cursor.index, 17);
     editor.undo();
-    assert_eq!(editor.input, "21.0");
+    frame(&mut editor, &ctx, Vec::new());
+    assert_eq!(editor.mapped.test_input(), "21");
 }
 
 #[test]
 fn mapped_table_inspector_uses_shared_controls_and_nudges_one_cell() {
     let context = egui::Context::default();
-    let mut editor = Editor::new(&context, None, None);
+    let mut editor = sample_editor(&context);
     let index = editor
         .catalog
         .entries()
@@ -590,10 +673,12 @@ fn mapped_table_inspector_uses_shared_controls_and_nudges_one_cell() {
         .unwrap();
     editor.select(index);
     let calibration = editor.catalog.entries()[index]
-        .numeric(&editor.image)
+        .numeric(editor.image.as_ref().unwrap())
         .unwrap();
-    let initial_value = calibration.value(&editor.image, 0).unwrap();
-    let next_cell = calibration.value(&editor.image, 1);
+    let initial_value = calibration
+        .value(editor.image.as_ref().unwrap(), 0)
+        .unwrap();
+    let next_cell = calibration.value(editor.image.as_ref().unwrap(), 1);
     let output = frame(&mut editor, &context, Vec::new());
     let position = |label: &str| {
         output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -617,20 +702,26 @@ fn mapped_table_inspector_uses_shared_controls_and_nudges_one_cell() {
     );
     frame(&mut editor, &context, vec![pointer_button(plus, false)]);
     assert_eq!(
-        calibration.value(&editor.image, 0),
+        calibration.value(editor.image.as_ref().unwrap(), 0),
         Some(initial_value + calibration.step())
     );
-    assert_eq!(calibration.value(&editor.image, 1), next_cell);
+    assert_eq!(
+        calibration.value(editor.image.as_ref().unwrap(), 1),
+        next_cell
+    );
     editor.undo();
-    assert_eq!(calibration.value(&editor.image, 0), Some(initial_value));
+    assert_eq!(
+        calibration.value(editor.image.as_ref().unwrap(), 0),
+        Some(initial_value)
+    );
 }
 
 #[test]
 fn passport_and_checkbox_groups_render_and_appear_in_changes() {
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, None, None);
+    let mut editor = sample_editor(&ctx);
     assert!(editor.view == View::Passport);
-    editor.select_parameter(Parameter::Ignition, 17);
+    select_calibration(&mut editor, IGNITION, 17);
     let output = frame(&mut editor, &ctx, Vec::new());
     for label in ["Смещение в J5", "Начало в BIN", "Единицы в J5"] {
         assert!(!output.shapes.iter().any(|shape| matches!(
@@ -644,6 +735,8 @@ fn passport_and_checkbox_groups_render_and_appear_in_changes() {
     )));
     let hardware_number = editor
         .image
+        .as_ref()
+        .unwrap()
         .passport(PassportField::HardwareNumber)
         .unwrap();
     assert!(output.shapes.iter().any(|shape| matches!(
@@ -653,6 +746,8 @@ fn passport_and_checkbox_groups_render_and_appear_in_changes() {
     )));
     editor
         .image
+        .as_mut()
+        .unwrap()
         .set_passport(PassportField::EngineType, "SAMARA")
         .unwrap();
 
@@ -664,7 +759,12 @@ fn passport_and_checkbox_groups_render_and_appear_in_changes() {
         .unwrap();
     editor.select(configuration);
     frame(&mut editor, &ctx, Vec::new());
-    editor.image.set_flag(0x6051, 1, false).unwrap();
+    editor
+        .image
+        .as_mut()
+        .unwrap()
+        .set_flag(0x6051, 1, false)
+        .unwrap();
     assert_eq!(editor.change_count(), 2);
 
     editor.view = View::Changes;
@@ -673,4 +773,66 @@ fn passport_and_checkbox_groups_render_and_appear_in_changes() {
     assert_eq!(editor.change_count(), 1);
     editor.undo();
     assert!(!editor.dirty());
+}
+
+#[test]
+fn fan_threshold_is_edited_as_an_independent_scalar() {
+    let ctx = egui::Context::default();
+    let mut editor = sample_editor(&ctx);
+    select_calibration(&mut editor, FAN_ON, 0);
+    let fan_off = calibration(
+        editor.image.as_ref().unwrap(),
+        &editor.catalog,
+        [0xCE, 0xF5, 0x66, 0xCE],
+    );
+    let other_before = fan_off.value(editor.image.as_ref().unwrap(), 0);
+    frame(&mut editor, &ctx, Vec::new());
+    frame(&mut editor, &ctx, vec![egui::Event::Text("42".into())]);
+    frame(&mut editor, &ctx, vec![key(Key::Enter)]);
+
+    let fan_on = calibration(editor.image.as_ref().unwrap(), &editor.catalog, FAN_ON);
+    assert_eq!(fan_on.value(editor.image.as_ref().unwrap(), 0), Some(42.0));
+    assert_eq!(
+        fan_off.value(editor.image.as_ref().unwrap(), 0),
+        other_before
+    );
+    assert_eq!(editor.change_count(), 1);
+    editor.undo();
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn startup_without_a_path_keeps_the_editor_empty() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::new(&ctx, None, None);
+    assert!(editor.image.is_none());
+    assert!(editor.catalog.entries().is_empty());
+    assert!(editor.current_path().is_none());
+    assert!(!editor.dirty());
+    let output = frame(&mut editor, &ctx, Vec::new());
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"Открыть BIN…"));
+    assert!(!labels.contains(&"Паспорт прошивки"));
+}
+
+#[test]
+fn startup_opens_a_bin_path_with_spaces_and_non_ascii_characters() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Мой файл.bin");
+    std::fs::write(&path, SAMPLE).unwrap();
+
+    let ctx = egui::Context::default();
+    let editor = Editor::new(&ctx, Some(path.clone()), None);
+    assert!(editor.error.is_none());
+    assert_eq!(editor.current_path(), Some(path.as_path()));
+    assert_eq!(editor.image.as_ref().unwrap().bytes(), SAMPLE);
+    assert!(!editor.catalog.entries().is_empty());
+    assert!(editor.view == View::Passport);
 }

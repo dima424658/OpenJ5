@@ -11,10 +11,16 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
         .frame(theme::panel(PANEL, style::STATUS_MARGIN))
         .show(root, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let valid = editor.image.checksums().iter().all(|sum| sum.valid());
+                let Some(image) = &editor.image else {
+                    if let Some(notice) = &editor.notice {
+                        ui.label(theme::caption(notice));
+                    }
+                    return;
+                };
+                let valid = image.checksums().iter().all(|sum| sum.valid());
                 let (status, color) = if valid {
                     ("Суммы сходятся", MINT)
-                } else if editor.image.can_edit_map() {
+                } else if image.can_edit_map() {
                     ("Суммы будут обновлены при сохранении", ACCENT)
                 } else {
                     ("Суммы не сходятся · только просмотр", ACCENT)
@@ -25,17 +31,11 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
                     .on_hover_text("Показать контрольные суммы");
                 egui::Popup::from_toggle_button_response(&status)
                     .align(egui::RectAlign::TOP_START)
-                    .show(|ui| checksums(ui, &editor.image));
+                    .show(|ui| checksums(ui, image));
 
                 ui.separator();
-                let sample = editor.current_path().is_none();
-                let file = if sample {
-                    "Встроенный пример"
-                } else {
-                    "BIN"
-                };
                 ui.add(
-                    egui::Label::new(theme::caption(format!("{file} · {}", editor.file_name())))
+                    egui::Label::new(theme::caption(format!("BIN · {}", editor.file_name())))
                         .sense(egui::Sense::click()),
                 )
                 .context_menu(|ui| {
@@ -45,9 +45,6 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
                         ui.close();
                     }
                 });
-                if sample && ui.button("Открыть BIN…").clicked() {
-                    editor.request(FileAction::OpenBin);
-                }
                 ui.separator();
                 if editor.catalog.entries().is_empty() {
                     ui.label(theme::caption(&editor.catalog_source));

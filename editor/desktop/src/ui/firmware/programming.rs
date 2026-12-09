@@ -166,17 +166,22 @@ impl Setup {
     fn show(
         &mut self,
         ui: &mut egui::Ui,
-        image: &Image,
+        image: Option<&Image>,
         filename: &str,
         directories: &Directories,
     ) {
         match self.action {
             Action::WriteFlash | Action::PrepareFlash => {
+                if image.is_none() {
+                    self.current = false;
+                }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.current, true, "Текущий BIN");
+                    ui.add_enabled_ui(image.is_some(), |ui| {
+                        ui.selectable_value(&mut self.current, true, "Текущий BIN");
+                    });
                     ui.selectable_value(&mut self.current, false, "Файл BIN");
                 });
-                if self.current {
+                if let Some(image) = image.filter(|_| self.current) {
                     ui.label(format!("{filename} · {}", image.software_id()));
                 } else {
                     file_input(ui, &mut self.input, "Открыть BIN…", || {
@@ -258,7 +263,7 @@ impl Setup {
         });
     }
 
-    fn job(&self, image: &Image) -> Result<Job, String> {
+    fn job(&self, image: Option<&Image>) -> Result<Job, String> {
         let output = || {
             let path = self.output.as_ref().ok_or("Выберите путь сохранения.")?;
             match path.try_exists() {
@@ -273,7 +278,9 @@ impl Setup {
         let input = || self.input.clone().ok_or("Выберите файл.".to_owned());
         let flash_input = || {
             if self.current {
-                Ok(Source::Current(image.to_bin()))
+                Ok(Source::Current(
+                    image.ok_or("Сначала откройте BIN.")?.to_bin(),
+                ))
             } else {
                 input().map(Source::File)
             }
@@ -566,7 +573,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
                 if setup.action != Action::PrepareFlash {
                     editor.programming.connection(ui);
                 }
-                setup.show(ui, &editor.image, &filename, &editor.directories);
+                setup.show(ui, editor.image.as_ref(), &filename, &editor.directories);
                 ui.horizontal(|ui| {
                     let cancel = ui.button("Отмена").clicked();
                     let start = ui.add(theme::primary(setup.action.confirm())).clicked();
@@ -578,7 +585,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, context: &egui::Context) {
             if start {
                 let port = editor.programming.port.trim().to_owned();
                 let timeout = Duration::from_secs(u64::from(editor.programming.timeout));
-                let launched = setup.job(&editor.image).and_then(|job| {
+                let launched = setup.job(editor.image.as_ref()).and_then(|job| {
                     if setup.action != Action::PrepareFlash && port.is_empty() {
                         return Err("Укажите последовательный порт.".into());
                     }

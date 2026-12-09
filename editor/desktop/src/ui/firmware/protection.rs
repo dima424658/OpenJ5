@@ -7,11 +7,15 @@ use janvar_editor::firmware::RomMode;
 
 impl Editor {
     pub(in crate::ui) fn rom_control(&mut self, ui: &mut Ui) {
+        let Some(image) = self.image.as_mut() else {
+            return;
+        };
+        let mut toggle = None;
         ui.add_space(style::GAP_COMPACT);
         ui.label(theme::title("Защита калибровок"));
         ui.label(theme::caption("Диагностика P0601 · изменения в BIN"));
         ui.add_space(style::GAP_SECTION);
-        let mode = self.image.rom_mode();
+        let mode = image.rom_mode();
         theme::card(ui, |ui| {
             let color = if mode == RomMode::Stock { MINT } else { ACCENT };
             ui.label(
@@ -24,7 +28,7 @@ impl Editor {
                 RomMode::Stock => {
                     ui.label("Комплектация · принудительно включается младший бит.\nКонтрольная сумма · ошибка ПЗУ включается в диагностическую маску.");
                     if ui.button("Отключить как в CTP 0738").clicked() {
-                        self.toggle_rom(false);
+                        toggle = Some(false);
                     }
                 }
                 RomMode::CtpDisabled | RomMode::VendorDisabled => {
@@ -38,7 +42,7 @@ impl Editor {
                         .add(theme::primary("Вернуть штатные инструкции"))
                         .clicked()
                     {
-                        self.toggle_rom(true);
+                        toggle = Some(true);
                     }
                 }
                 RomMode::Unknown => {
@@ -47,7 +51,7 @@ impl Editor {
                     );
                 }
                 RomMode::Unsupported => {
-                    ui.label(format!("Текущий профиль · {}", self.image.software_id()));
+                    ui.label(format!("Текущий профиль · {}", image.software_id()));
                 }
             }
         });
@@ -55,12 +59,11 @@ impl Editor {
         ui.label(theme::caption(
             "Защита от считывания · состояние по BIN не определено",
         ));
-    }
-
-    fn toggle_rom(&mut self, enabled: bool) {
-        match self.image.set_rom_control(enabled) {
-            Ok(()) => self.notice = None,
-            Err(error) => self.error = Some(error.to_string()),
+        if let Some(enabled) = toggle {
+            match image.set_rom_control(enabled) {
+                Ok(()) => self.notice = None,
+                Err(error) => self.error = Some(error.to_string()),
+            }
         }
     }
 }

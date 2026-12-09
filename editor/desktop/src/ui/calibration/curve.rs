@@ -1,158 +1,133 @@
 use super::cells::{CellRange, Cursor};
-use super::curve_plot::{allocate_plot, drag_point, draw_y_axis, paint_curve};
-use super::table;
+use super::curve_plot::{CurveAction, CurvePlot};
+use super::labels::format_table_value;
+use super::{point_strip, table};
 use crate::ui::Selection;
-use crate::ui::style::{BORDER, CAPTION_TEXT, plot as style};
-use crate::ui::style::{LINE, MUTED};
+use crate::ui::style::plot::Y_PADDING_RATIO;
 use crate::ui::theme;
-use eframe::egui::{self, Align2, FontId, Pos2, Stroke, Ui, pos2};
-use janvar_editor::firmware::{Image, Parameter, idle_temperature};
+use eframe::egui::Ui;
+use std::ops::Range;
 
-pub fn show(
-    ui: &mut Ui,
-    image: &mut Image,
-    cursor: Cursor,
-    show_graph: bool,
-) -> Result<Option<Selection>, String> {
-    let mut values: Vec<_> = (0..Parameter::Idle.count())
-        .map(|index| crate::ui::current(image, Parameter::Idle, index))
-        .collect();
-    let mut selection = if show_graph {
-        show_plot(ui, image, cursor.index, &mut values)?
-    } else {
-        None
-    };
-    let coordinates = (0..values.len())
-        .map(|index| format!("{} °C", idle_temperature(index).expect("idle node")));
-    let active = match selection {
-        Some(Selection::Cell { index, .. }) => index,
-        _ => cursor.index,
-    };
-    let range = if show_graph {
-        Some(CellRange::single(active))
-    } else {
-        cursor.range
-    };
-    if let Some(points_selection) = super::point_strip::show(
-        ui,
-        "idle curve points",
-        coordinates,
-        &values,
-        active,
-        range,
-        !show_graph,
-    ) {
-        selection = Some(points_selection);
-    }
-    if !show_graph {
-        let (min, max) = theme::value_range(&values);
-        table::legend(ui, Parameter::Idle, min, max);
-    }
-    Ok(selection)
+pub struct Scale {
+    pub full_x: bool,
+    pub full_y: bool,
 }
 
-fn show_plot(
-    ui: &mut Ui,
-    image: &mut Image,
-    selected: usize,
-    values: &mut [f64],
-) -> Result<Option<Selection>, String> {
-    let parameter = Parameter::Idle;
-    let count = values.len();
-    let (min, max) = theme::value_range(values);
-    let padding = ((max - min) * style::IDLE_Y_PADDING_RATIO).max(style::IDLE_Y_MIN_PADDING);
-    let (response, painter, plot) = allocate_plot(ui, style::IDLE_LAYOUT);
-    let bounds = (min - padding, max + padding);
-    let plot = draw_y_axis(
-        &painter,
-        plot,
-        bounds,
-        (0..=style::IDLE_Y_INTERVALS).map(|i| {
-            egui::lerp(
-                bounds.0..=bounds.1,
-                f64::from(i) / f64::from(style::IDLE_Y_INTERVALS),
-            )
-        }),
-        parameter.spec().unit,
-    );
-    if !plot.is_positive() {
-        return Ok(None);
-    }
-    let to_screen = |index: usize, value: f64| {
-        pos2(
-            egui::lerp(plot.x_range(), index as f32 / (count - 1) as f32),
-            egui::lerp(
-                plot.bottom()..=plot.top(),
-                theme::normalize(value, min - padding, max + padding),
-            ),
-        )
-    };
-    let small = FontId::monospace(CAPTION_TEXT);
-    for i in style::IDLE_X_TICKS {
-        let x = to_screen(i, min).x;
-        painter.vline(x, plot.y_range(), Stroke::new(BORDER, LINE));
-        painter.text(
-            pos2(x, plot.bottom() + style::IDLE_X_TICK_OFFSET),
-            Align2::CENTER_CENTER,
-            idle_temperature(i).expect("idle node"),
-            small.clone(),
-            MUTED,
-        );
-    }
-    painter.text(
-        response.rect.right_bottom() - style::IDLE_X_UNIT_INSET,
-        Align2::RIGHT_BOTTOM,
-        "°C",
-        small,
-        MUTED,
-    );
-    let mut points: Vec<Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| to_screen(index, value))
-        .collect();
-    let spec = parameter.spec();
-    let mut displayed = values[selected];
-    let mut moved = false;
-    if parameter.writable()
-        && let Some(drag) = drag_point(
-            ui,
-            response.id.with(("curve point", selected)),
-            points[selected],
-            displayed,
-            (max - min + 2.0 * padding) / f64::from(plot.height()),
-            (spec.min, spec.max),
-        )
-    {
-        displayed = drag.value;
-        if drag.released {
-            image
-                .set(parameter, selected, displayed)
-                .map_err(|error| error.to_string())?;
-            displayed = crate::ui::current(image, parameter, selected);
-            values[selected] = displayed;
-            moved = true;
-            ui.ctx().request_repaint();
+impl Default for Scale {
+    fn default() -> Self {
+        Self {
+            full_x: true,
+            full_y: true,
         }
-        points[selected].y = to_screen(selected, displayed)
-            .y
-            .clamp(plot.top(), plot.bottom());
     }
-    paint_curve(&painter, &points, true);
-
-    let selection = response
-        .interact_pointer_pos()
-        .filter(|_| response.clicked() || response.double_clicked())
-        .filter(|position| plot.expand(style::IDLE_CLICK_MARGIN).contains(*position))
-        .map(|position| Selection::Cell {
-            index: (((position.x - plot.left()) / plot.width()) * (values.len() - 1) as f32)
-                .round()
-                .clamp(0.0, (values.len() - 1) as f32) as usize,
-            edit: response.double_clicked(),
-        });
-
-    Ok(selection.or(moved.then_some(Selection::Cell {
-        index: selected,
-        edit: false,
-    })))
 }
+
+pub struct Curve<'a> {
+    pub entry_offset: usize,
+    pub x: &'a [f64],
+    pub values: &'a mut [f64],
+    pub coordinates: Vec<String>,
+    pub labels: [&'a str; 2],
+    pub limits: (f64, f64),
+    pub writable: bool,
+}
+
+impl Curve<'_> {
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        mut cursor: Cursor,
+        scale: Option<&mut Scale>,
+        mut set_value: impl FnMut(usize, f64) -> Result<f64, String>,
+    ) -> Result<Option<Selection>, String> {
+        let (min, max) = theme::value_range(self.values);
+        let mut selection = None;
+        let show_graph = scale.is_some();
+        if let Some(scale) = scale {
+            if self.values.len() >= 2 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(self.values.len() > 2, |ui| {
+                        ui.checkbox(&mut scale.full_x, "Полная шкала X")
+                            .on_hover_text(
+                                "Показывает всю кривую. Снимите флажок, чтобы приблизить выбранную точку.",
+                            );
+                    });
+                    ui.checkbox(&mut scale.full_y, "Полная шкала Y");
+                });
+                let visible = visible_nodes(self.values.len(), cursor.index, scale.full_x);
+                let bounds = if scale.full_y || min == max {
+                    self.limits
+                } else {
+                    let padding = (max - min) * Y_PADDING_RATIO;
+                    (min - padding, max + padding)
+                };
+                let plot = CurvePlot {
+                    x: &self.x[visible.clone()],
+                    y: &self.values[visible.clone()],
+                    labels: self.labels,
+                    bounds,
+                };
+                let action = ui
+                    .push_id((self.entry_offset, cursor.index), |ui| {
+                        plot.show(
+                            ui,
+                            cursor.index - visible.start,
+                            self.writable.then_some(self.limits),
+                        )
+                    })
+                    .inner;
+                match action {
+                    Some(CurveAction::Select { index, edit }) => {
+                        cursor.index = visible.start + index;
+                        selection = Some(Selection::Cell {
+                            index: cursor.index,
+                            edit,
+                        });
+                    }
+                    Some(CurveAction::SetValue(value)) => {
+                        self.values[cursor.index] = set_value(cursor.index, value)?;
+                        selection = Some(Selection::Cell {
+                            index: cursor.index,
+                            edit: false,
+                        });
+                        ui.ctx().request_repaint();
+                    }
+                    None => {}
+                }
+            } else {
+                ui.label(theme::caption(self.labels[0]));
+            }
+            cursor.range = Some(CellRange::single(cursor.index));
+        }
+
+        let points_selection = point_strip::show(
+            ui,
+            self.entry_offset,
+            self.coordinates,
+            self.values,
+            cursor,
+            !show_graph,
+        );
+        if !show_graph {
+            table::value_legend(
+                ui,
+                [format_table_value(min), format_table_value(max)],
+                self.labels[1],
+            );
+        }
+        Ok(points_selection.or(selection))
+    }
+}
+
+fn visible_nodes(count: usize, selected: usize, full_scale: bool) -> Range<usize> {
+    if full_scale {
+        return 0..count;
+    }
+    let width = count.div_ceil(2).max(2);
+    let start = selected.saturating_sub(width / 2).min(count - width);
+    start..start + width
+}
+
+#[cfg(test)]
+#[path = "tests/curve.rs"]
+mod tests;

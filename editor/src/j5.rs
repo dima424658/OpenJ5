@@ -1,6 +1,4 @@
-use crate::firmware::{
-    CalibrationKind, Encoding, Image, MapCalibration, MappedError, Parameter, Storage,
-};
+use crate::firmware::{CalibrationKind, Encoding, Image, MapCalibration, MappedError, Storage};
 use encoding_rs::WINDOWS_1251;
 use std::collections::HashMap;
 use std::fmt;
@@ -122,21 +120,6 @@ impl Entry {
         }
     }
 
-    pub fn parameter(&self) -> Option<Parameter> {
-        Parameter::ALL.into_iter().find(|parameter| {
-            let spec = parameter.spec();
-            spec.id == self.id
-                && Some(spec.address as u32) == self.address
-                && spec.shape == self.shape
-                && self.kind
-                    == match spec.shape.len() {
-                        0 => Kind::Scalar,
-                        1 => Kind::Curve,
-                        _ => Kind::Table,
-                    }
-        })
-    }
-
     pub fn identifier(&self) -> String {
         self.id.iter().map(|byte| format!("{byte:02X}")).collect()
     }
@@ -219,10 +202,9 @@ impl Catalog {
         &self.entries
     }
 
-    pub fn find(&self, parameter: Parameter) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.parameter() == Some(parameter))
+    /// Returns the index of the first entry with this calibration ID.
+    pub fn find(&self, id: [u8; 4]) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.id == id)
     }
 }
 

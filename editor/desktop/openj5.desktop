@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenJ5
+Exec=janvar-editor %f
+TryExec=janvar-editor
+Terminal=false
+MimeType=application/octet-stream;
+Categories=Utility;

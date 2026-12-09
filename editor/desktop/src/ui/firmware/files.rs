@@ -1,10 +1,9 @@
 use super::links;
-use crate::demo;
 use crate::ui::style::{self, DANGER};
 use crate::ui::theme;
 use crate::ui::{Editor, FileAction};
 use eframe::egui;
-use janvar_editor::firmware::{self, SaveMode};
+use janvar_editor::firmware::{self, Profile, SaveMode};
 use janvar_editor::j5::{Build, Catalog};
 use janvar_editor::lin::{LinkFile, j5_signature};
 use std::path::{Component, Path, PathBuf};
@@ -15,10 +14,9 @@ impl Editor {
     }
 
     pub(in crate::ui) fn file_name(&self) -> String {
-        self.current_path().and_then(Path::file_name).map_or_else(
-            || "J5v05l19.bin".into(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        self.current_path()
+            .and_then(Path::file_name)
+            .map_or_else(|| "BIN".into(), |name| name.to_string_lossy().into_owned())
     }
 
     pub(in crate::ui) fn request(&mut self, action: FileAction) {
@@ -28,9 +26,10 @@ impl Editor {
     pub(in crate::ui) fn open_bin(&mut self, path: PathBuf) -> Result<(), String> {
         let image = firmware::open(&path).map_err(|error| error.to_string())?;
         self.directories.opened_firmware(&path);
-        self.image = image;
+        let profile = image.profile();
+        self.passport.sync(&image);
+        self.image = Some(image);
         self.change_count_cache = None;
-        self.passport.sync(&self.image);
         self.source = Some(path.clone());
         self.destination = None;
         self.reference_0738 = None;
@@ -43,7 +42,10 @@ impl Editor {
                 Ok(links) => {
                     database.get_or_insert_with(|| link_path.clone());
                     match self.apply_links(link_path, &links) {
-                        Ok(true) => return Ok(()),
+                        Ok(true) => {
+                            self.view = super::super::View::Passport;
+                            return Ok(());
+                        }
                         Ok(false) => {}
                         Err(error) => {
                             link_error.get_or_insert(error);
@@ -56,12 +58,12 @@ impl Editor {
             }
         }
 
-        let automatic = if let Some((catalog, name)) = demo::reference(self.image.profile()) {
+        let automatic = if let Some((catalog, name)) = bundled_reference(profile) {
             self.set_catalog(catalog, name.into());
             true
         } else {
             self.set_catalog(Catalog::empty(), "Карта не загружена".into());
-            let software = self.image.software_id();
+            let software = self.image.as_ref().expect("opened BIN").software_id();
             if let Some(map) = adjacent_reference(&self.directories.maps, software)
                 .or_else(|| adjacent_reference(parent_dir(&path), software))
             {
@@ -76,9 +78,13 @@ impl Editor {
                 false
             }
         };
+        self.view = super::super::View::Passport;
         self.notice = Some(format!("Открыт {}", self.file_name()));
         if (database.is_some() || !automatic || link_error.is_some())
-            && let Some(signature) = j5_signature(self.image.bytes())
+            && let Some(signature) = self
+                .image
+                .as_ref()
+                .and_then(|image| j5_signature(image.bytes()))
         {
             let path = database
                 .or(links)
@@ -92,7 +98,9 @@ impl Editor {
     fn open_links(&mut self, path: PathBuf) -> Result<(), String> {
         let links = read_links(&path)?;
         self.links_path = Some(path.clone());
-        if !self.apply_links(&path, &links)? {
+        if self.image.is_none() {
+            self.notice = Some(format!("Выбрана база {}", path.display()));
+        } else if !self.apply_links(&path, &links)? {
             self.notice = Some(format!(
                 "{} · сигнатура текущего BIN отсутствует",
                 path.display()
@@ -102,7 +110,11 @@ impl Editor {
     }
 
     fn apply_links(&mut self, link_path: &Path, links: &LinkFile) -> Result<bool, String> {
-        let Some(name) = links.map_for(self.image.bytes()) else {
+        let Some(name) = self
+            .image
+            .as_ref()
+            .and_then(|image| links.map_for(image.bytes()))
+        else {
             return Ok(false);
         };
         let path = resolve_map(&self.directories.maps, link_path, name)?;
@@ -115,15 +127,16 @@ impl Editor {
     }
 
     pub(in crate::ui) fn load_map(&mut self, path: &Path, linked: bool) -> Result<(), String> {
+        let image = self.image.as_ref().ok_or("Сначала откройте BIN.")?;
         let bytes = std::fs::read(path)
             .map_err(|error| format!("Не удалось прочитать карту {}. {error}", path.display()))?;
         let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
         let mut catalog = parse()?;
-        let bundled = demo::reference(self.image.profile()).map(|(catalog, _)| catalog);
-        if bundled.is_none() && !linked && !matches_software(path, self.image.software_id()) {
+        let bundled = bundled_reference(image.profile()).map(|(catalog, _)| catalog);
+        if bundled.is_none() && !linked && !matches_software(path, image.software_id()) {
             return Err(format!(
                 "Имя карты должно соответствовать идентификатору ПО {}.",
-                self.image.software_id()
+                image.software_id()
             ));
         }
 
@@ -143,7 +156,7 @@ impl Editor {
             }
             Build::Ctp0923 => {
                 let adjacent = if linked && self.reference_0738.is_none() && bundled.is_none() {
-                    let software = self.image.software_id();
+                    let software = image.software_id();
                     self.source
                         .as_deref()
                         .and_then(|bin| adjacent_reference(parent_dir(bin), software))
@@ -193,9 +206,7 @@ impl Editor {
     }
 
     fn save_current(&mut self) -> Result<(), String> {
-        let path = self
-            .current_path()
-            .ok_or("Для встроенного примера используйте «Сохранить как…».")?;
+        let path = self.current_path().ok_or("Сначала откройте BIN.")?;
         self.write_bin(path.to_owned(), SaveMode::Replace)
     }
 
@@ -249,7 +260,11 @@ impl Editor {
         } else {
             &path
         };
-        self.image.save(target, mode).map_err(error_message)?;
+        self.image
+            .as_mut()
+            .ok_or("Сначала откройте BIN.")?
+            .save(target, mode)
+            .map_err(error_message)?;
         self.destination = Some(path);
         self.notice = Some(format!("Сохранён {}", self.file_name()));
         Ok(())
@@ -280,8 +295,11 @@ impl Editor {
                     .clone()
                     .or_else(|| resolve_case_insensitive(directory, Path::new("Ctp.lin")))
                     .unwrap_or_else(|| directory.join("Ctp.lin"));
-                self.links_dialog =
-                    Some(links::Dialog::edit(path, j5_signature(self.image.bytes()))?);
+                let signature = self
+                    .image
+                    .as_ref()
+                    .and_then(|image| j5_signature(image.bytes()));
+                self.links_dialog = Some(links::Dialog::edit(path, signature)?);
             }
             FileAction::Load(path) if is_lin(&path) => self.open_links(path)?,
             FileAction::Load(path) if links::is_map(&path) => self.open_map(&path)?,
@@ -458,3 +476,18 @@ fn resolve_case_insensitive(directory: &Path, name: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 #[path = "tests/files.rs"]
 mod tests;
+
+pub(in crate::ui) fn bundled_reference(profile: Profile) -> Option<(Catalog, &'static str)> {
+    let (data, name) = match profile {
+        Profile::L19 => (
+            include_bytes!("../../../../../bins/J5V05L19_738.j5").as_slice(),
+            "J5V05L19_738.j5",
+        ),
+        Profile::I02 => (
+            include_bytes!("../../../../../bins/J5V13I02_0738.j5").as_slice(),
+            "J5V13I02_0738.j5",
+        ),
+        _ => return None,
+    };
+    Some((Catalog::parse(data).expect("bundled 0738 map"), name))
+}

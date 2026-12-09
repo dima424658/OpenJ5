@@ -1,5 +1,6 @@
 use super::*;
 use crate::firmware::Profile;
+use crate::test_fixtures::{AIR_CHARGE, FAN_OFF, FAN_ON, IDLE, IGNITION};
 
 const L19_MAPS: &[(&[u8], Build)] = &[
     (
@@ -58,12 +59,11 @@ fn identifies_build_and_record_layout_in_all_eight_files() {
             let expected =
                 count + usize::from(profile == Profile::L19 && build == Build::Ctp0923) * 2;
             assert_eq!(map.entries.len(), expected);
-            for parameter in Parameter::ALL {
-                let entry = &map.entries[map.find(parameter).unwrap()];
+            for id in [IGNITION, IDLE, FAN_ON, FAN_OFF, AIR_CHARGE] {
+                let entry = &map.entries[map.find(id).unwrap()];
                 assert!(!entry.path.is_empty());
-                assert_eq!(entry.parameter(), Some(parameter));
             }
-            let angle = &map.entries[map.find(Parameter::Ignition).unwrap()];
+            let angle = &map.entries[map.find(IGNITION).unwrap()];
             assert_eq!(angle.title.as_deref(), Some("УОЗ для экономичного режима"));
             let rpm_tag = if index % 2 == 0 {
                 "!002-613C-30"
@@ -96,7 +96,6 @@ fn leaves_unmatched_0923_fields_unresolved() {
     assert!(entry.title.is_none());
     assert!(entry.path.is_empty());
     assert_eq!(entry.address, None);
-    assert_eq!(entry.parameter(), None);
 }
 
 #[test]
@@ -128,7 +127,7 @@ fn refuses_write_access_when_0738_address_differs() {
         .unwrap()
         .entries
         .into_iter()
-        .find(|entry| entry.parameter() == Some(Parameter::FanOn))
+        .find(|entry| entry.id == FAN_ON)
         .unwrap()
         .offset;
     map[offset + 0x45 + 4] ^= 1;
@@ -396,13 +395,13 @@ fn mapped_edits_round_and_clamp_before_writing() {
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
     let map = matched(L19_MAPS[0].0, Profile::L19).unwrap();
-    let ignition = &map.entries()[map.find(Parameter::Ignition).unwrap()];
+    let ignition = &map.entries()[map.find(IGNITION).unwrap()];
     let ignition = ignition.numeric(&image).unwrap();
     for (input, expected) in [(-25.3, -25.5), (99.2, 63.5), (-90.7, -64.0)] {
         ignition.set(&mut image, 17, input).unwrap();
         assert_eq!(ignition.value(&image, 17), Some(expected));
     }
-    let fan = &map.entries()[map.find(Parameter::FanOn).unwrap()];
+    let fan = &map.entries()[map.find(FAN_ON).unwrap()];
     let fan = fan.numeric(&image).unwrap();
     fan.set(&mut image, 0, 100.9).unwrap();
     assert_eq!(fan.value(&image, 0), Some(101.0));
@@ -418,7 +417,7 @@ fn mapped_table_batch_updates_all_cells_as_one_edit() {
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
     let map = matched(L19_MAPS[0].0, Profile::L19).unwrap();
-    let table = map.entries()[map.find(Parameter::Ignition).unwrap()]
+    let table = map.entries()[map.find(IGNITION).unwrap()]
         .numeric(&image)
         .unwrap();
     let original = image.bytes().to_vec();
@@ -435,4 +434,37 @@ fn mapped_table_batch_updates_all_cells_as_one_edit() {
     }
     assert_eq!(image.bytes(), original);
     assert!(!image.can_undo());
+}
+
+#[test]
+fn standard_ignition_axes_follow_the_map_variant() {
+    for (profile, fixtures, bytes) in [
+        (
+            Profile::L19,
+            L19_MAPS,
+            include_bytes!("../../../bins/J5v05l19.bin").as_slice(),
+        ),
+        (
+            Profile::I02,
+            I02_MAPS,
+            include_bytes!("../../../bins/J5v13i02.bin").as_slice(),
+        ),
+    ] {
+        let image = Image::new(bytes.to_vec()).unwrap();
+        for (index, &(bytes, _)) in fixtures.iter().enumerate() {
+            let map = matched(bytes, profile).unwrap();
+            let entry = &map.entries()[map.find(IGNITION).unwrap()];
+            let rpm_scale = if index % 2 == 0 { 1.0 } else { 4.0 / 3.0 };
+            for column in 0..entry.shape[0] {
+                let expected = f64::from(image.rpm(column).unwrap()) * rpm_scale;
+                assert!((entry.axis_value(&image, 0, column).unwrap() - expected).abs() < 1e-8);
+            }
+            for row in 0..entry.shape[1] {
+                assert_eq!(
+                    entry.axis_value(&image, 1, row),
+                    image.load_axis(row).map(f64::from)
+                );
+            }
+        }
+    }
 }

@@ -1,14 +1,9 @@
 use super::batch;
-use super::labels;
-use super::table;
 use crate::ui::style::{self, MUTED};
 use crate::ui::theme;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Id, RichText, Ui};
-use janvar_editor::firmware::{Batch, Image, Parameter, TableCell, idle_temperature};
-use janvar_editor::j5::Entry;
-
-pub const INPUT_ID: &str = "calibration value";
+use janvar_editor::firmware::Batch;
 
 pub fn focus_value(ui: &Ui, id: Id, value: &str) {
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -35,36 +30,6 @@ pub struct CellDetails<'a> {
     pub step: f64,
     pub writable: bool,
     pub note: Option<&'a str>,
-}
-
-pub fn show_known(
-    ui: &mut Ui,
-    image: &Image,
-    entry: &Entry,
-    index: usize,
-    input: &mut String,
-    batch_input: &mut String,
-) -> Option<ValueAction> {
-    let parameter = entry.parameter()?;
-    let spec = parameter.spec();
-    let info = crate::ui::reading(image, parameter, index);
-    show(
-        ui,
-        CellDetails {
-            id: Id::unique(INPUT_ID),
-            dimensions: spec.shape.len(),
-            unit: spec.unit,
-            location: location(image, parameter, index),
-            value: labels::format_value(parameter, info.value),
-            saved: (info.saved_raw != info.raw)
-                .then(|| labels::format_value(parameter, info.saved_value)),
-            step: spec.step,
-            writable: parameter.writable(),
-            note: Some(labels::parameter_description(parameter)),
-        },
-        input,
-        batch_input,
-    )
 }
 
 pub fn show(
@@ -111,7 +76,7 @@ pub fn show(
                 action = Some(ValueAction::Apply);
             }
             for (symbol, label, step) in [
-                ("−", "Уменьшить значение", -cell.step),
+                ("-", "Уменьшить значение", -cell.step),
                 ("+", "Увеличить значение", cell.step),
             ] {
                 let button = ui.small_button(symbol).on_hover_text(label);
@@ -156,21 +121,4 @@ fn property(ui: &mut Ui, name: &str, value: impl Into<String>) {
             });
         });
     });
-}
-
-pub fn location(image: &Image, parameter: Parameter, index: usize) -> Option<String> {
-    match parameter {
-        Parameter::Idle => idle_temperature(index).map(|temperature| format!("{temperature} °C")),
-        Parameter::Ignition | Parameter::AirCharge => {
-            let cell = TableCell::from_index(index, parameter)?;
-            let label = table::axis_label(image, parameter, cell.row());
-            let axis = if parameter == Parameter::Ignition {
-                format!("{label} мг/цикл")
-            } else {
-                format!("строка {label}")
-            };
-            Some(format!("{} об/мин · {axis}", image.rpm(cell.column())?))
-        }
-        _ => None,
-    }
 }
