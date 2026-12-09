@@ -818,7 +818,8 @@ fn startup_without_a_path_keeps_the_editor_empty() {
             _ => None,
         })
         .collect();
-    assert!(labels.contains(&"Открыть BIN…"));
+    assert!(!labels.contains(&"Открыть BIN…"));
+    assert!(!labels.contains(&"Калибровки"));
     assert!(!labels.contains(&"Паспорт прошивки"));
 }
 

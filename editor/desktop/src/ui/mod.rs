@@ -388,12 +388,6 @@ impl Editor {
 
     fn workbench(&mut self, ui: &mut egui::Ui) {
         if self.image.is_none() {
-            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                ui.add_space((ui.available_height() - style::CONTROL_HEIGHT).max(0.0) / 2.0);
-                if ui.add(theme::primary("Открыть BIN…")).clicked() {
-                    self.request(FileAction::OpenBin);
-                }
-            });
             return;
         }
         chrome::tabs(self, ui);
