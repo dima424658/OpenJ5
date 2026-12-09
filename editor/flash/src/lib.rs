@@ -6,10 +6,10 @@ pub mod read;
 pub mod session;
 pub mod write;
 
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
-use janvar_editor::firmware::{ChecksumKind, FirmwareError, IMAGE_SIZE, Image, Profile};
+use janvar_editor::firmware::{ChecksumKind, FirmwareError, IMAGE_SIZE, Image, Profile, SaveMode};
 use thiserror::Error;
 
 pub const BLOCK_SIZE: usize = 128;
@@ -89,25 +89,13 @@ impl WriteImage {
 /// Saves a full dump byte for byte, with no replacement of an existing backup.
 pub fn save_dump(path: &Path, bytes: &[u8]) -> Result<(), FlashImageError> {
     check_dump_size(bytes)?;
-    save_bytes(path, bytes).map_err(FlashImageError::Save)
+    SaveMode::Create
+        .write_bytes(path, bytes)
+        .map_err(FlashImageError::Save)
 }
 
 pub fn save_eeprom(path: &Path, bytes: &[u8; EEPROM_SIZE]) -> io::Result<()> {
-    save_bytes(path, bytes)
-}
-
-fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
-    Ok(())
+    SaveMode::Create.write_bytes(path, bytes)
 }
 
 fn check_dump_size(bytes: &[u8]) -> Result<(), FlashImageError> {

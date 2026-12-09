@@ -1,4 +1,4 @@
-use super::{Batch, ByteEdit, Edit, FirmwareError, Image, quantize_raw};
+use super::{Batch, ByteEdit, FirmwareError, Image, append_edits, quantize_raw};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,13 +217,13 @@ impl MapCalibration {
             return Err(FirmwareError::NonFinite);
         }
         let (min, max) = self.value_bounds();
-        let cells = (0..self.count())
-            .map(|index| {
-                let current = self.value(image, index).expect("valid mapped cell");
-                (index, operation.target(current, input).clamp(min, max))
-            })
-            .collect::<Vec<_>>();
-        self.set_cells(image, cells)
+        let cells = (0..self.count()).map(|index| {
+            let current = self.value(image, index).expect("valid mapped cell");
+            (index, operation.target(current, input).clamp(min, max))
+        });
+        let edits = self.cell_edits(image, cells)?;
+        image.commit_byte_edits(edits);
+        Ok(())
     }
 
     /// Updates cells as one undoable edit. The last value for each index wins.
@@ -235,8 +235,18 @@ impl MapCalibration {
         if !self.writable(image) {
             return Err(FirmwareError::ReadOnly);
         }
+        let edits = self.cell_edits(image, cells.into_iter().collect::<BTreeMap<_, _>>())?;
+        image.commit_byte_edits(edits);
+        Ok(())
+    }
+
+    fn cell_edits(
+        &self,
+        image: &Image,
+        cells: impl IntoIterator<Item = (usize, f64)>,
+    ) -> Result<Vec<ByteEdit>, FirmwareError> {
         let mut edits = Vec::new();
-        for (index, value) in cells.into_iter().collect::<BTreeMap<_, _>>() {
+        for (index, value) in cells {
             let address = self.address(index).ok_or(FirmwareError::InvalidIndex {
                 index,
                 count: self.count,
@@ -251,22 +261,14 @@ impl MapCalibration {
                 self.encoding.storage.bounds(),
             );
             let packed = self.encoding.storage.write(raw, image.data[address]);
-            for (offset, &after) in packed[..self.encoding.storage.width()].iter().enumerate() {
-                let address = address + offset;
-                let before = image.data[address];
-                if before != after {
-                    edits.push(ByteEdit {
-                        address,
-                        before,
-                        after,
-                    });
-                }
-            }
+            append_edits(
+                &mut edits,
+                &image.data,
+                address,
+                &packed[..self.encoding.storage.width()],
+            );
         }
-        if !edits.is_empty() {
-            image.commit(Edit::Calibration(edits));
-        }
-        Ok(())
+        Ok(edits)
     }
 }
 

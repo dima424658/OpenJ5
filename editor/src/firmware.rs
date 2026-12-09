@@ -54,6 +54,24 @@ pub enum SaveMode {
     Replace,
 }
 
+impl SaveMode {
+    /// Writes bytes through a temporary file in the destination directory.
+    pub fn write_bytes(self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let directory = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        match self {
+            Self::Create => temporary.persist_noclobber(path)?,
+            Self::Replace => temporary.persist(path)?,
+        };
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     L19,
@@ -268,13 +286,9 @@ impl Image {
         } else {
             before & !mask
         };
-        if before != after {
-            self.commit(Edit::Calibration(vec![ByteEdit {
-                address,
-                before,
-                after,
-            }]));
-        }
+        let mut edits = Vec::new();
+        append_edits(&mut edits, &self.data, address, &[after]);
+        self.commit_byte_edits(edits);
         Ok(())
     }
 
@@ -318,28 +332,9 @@ impl Image {
         if !self.can_edit_map() {
             return Err(FirmwareError::ReadOnly);
         }
-        let mut edits = Vec::new();
-        for (index, value) in cells.into_iter().collect::<BTreeMap<_, _>>() {
-            if index >= parameter.count() {
-                return Err(FirmwareError::InvalidIndex {
-                    index,
-                    count: parameter.count(),
-                });
-            }
-            let after = parameter.encode(value)?;
-            let address = parameter.spec().address + index;
-            let before = self.data[address];
-            if before != after {
-                edits.push(ByteEdit {
-                    address,
-                    before,
-                    after,
-                });
-            }
-        }
-        if !edits.is_empty() {
-            self.commit(Edit::Calibration(edits));
-        }
+        let edits =
+            self.parameter_edits(parameter, cells.into_iter().collect::<BTreeMap<_, _>>())?;
+        self.commit_byte_edits(edits);
         Ok(())
     }
 
@@ -356,25 +351,36 @@ impl Image {
             return Err(FirmwareError::NonFinite);
         }
         let spec = parameter.spec();
-        let mut edits = Vec::new();
-        for index in 0..parameter.count() {
-            let current = parameter.decode(self.data[spec.address + index]);
-            let target = operation.target(current, input);
-            let after = parameter.encode(target.clamp(spec.min, spec.max))?;
-            let address = spec.address + index;
-            let before = self.data[address];
-            if before != after {
-                edits.push(ByteEdit {
-                    address,
-                    before,
-                    after,
-                });
-            }
-        }
-        if !edits.is_empty() {
-            self.commit(Edit::Calibration(edits));
-        }
+        let cells = self.data[spec.address..][..parameter.count()]
+            .iter()
+            .enumerate()
+            .map(|(index, &raw)| {
+                let value = operation
+                    .target(parameter.decode(raw), input)
+                    .clamp(spec.min, spec.max);
+                (index, value)
+            });
+        let edits = self.parameter_edits(parameter, cells)?;
+        self.commit_byte_edits(edits);
         Ok(())
+    }
+
+    fn parameter_edits(
+        &self,
+        parameter: Parameter,
+        cells: impl IntoIterator<Item = (usize, f64)>,
+    ) -> Result<Vec<ByteEdit>, FirmwareError> {
+        let start = parameter.spec().address;
+        let count = parameter.count();
+        let mut edits = Vec::new();
+        for (index, value) in cells {
+            if index >= count {
+                return Err(FirmwareError::InvalidIndex { index, count });
+            }
+            let after = parameter.encode(value)?;
+            append_edits(&mut edits, &self.data, start + index, &[after]);
+        }
+        Ok(edits)
     }
 
     pub fn rom_mode(&self) -> RomMode {
@@ -399,6 +405,12 @@ impl Image {
             self.commit(Edit::Rom { before, after });
         }
         Ok(())
+    }
+
+    fn commit_byte_edits(&mut self, edits: Vec<ByteEdit>) {
+        if !edits.is_empty() {
+            self.commit(Edit::Calibration(edits));
+        }
     }
 
     fn commit(&mut self, edit: Edit) {
@@ -474,17 +486,7 @@ impl Image {
             ));
         }
         let output = self.to_bin();
-        let directory = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        temporary.write_all(&output)?;
-        temporary.as_file().sync_all()?;
-        match mode {
-            SaveMode::Create => temporary.persist_noclobber(path)?,
-            SaveMode::Replace => temporary.persist(path)?,
-        };
+        mode.write_bytes(path, &output)?;
         self.saved.clone_from(&output);
         self.data = output;
         self.checksums = checksums(self.profile, &self.data);
@@ -512,6 +514,18 @@ impl Image {
         );
         output
     }
+}
+
+fn append_edits(edits: &mut Vec<ByteEdit>, bytes: &[u8], start: usize, payload: &[u8]) {
+    edits.extend(payload.iter().enumerate().filter_map(|(index, &after)| {
+        let address = start + index;
+        let before = bytes[address];
+        (before != after).then_some(ByteEdit {
+            address,
+            before,
+            after,
+        })
+    }));
 }
 
 fn quantize_raw(value: f64, scale: f64, zero: f64, (min, max): (f64, f64)) -> f64 {

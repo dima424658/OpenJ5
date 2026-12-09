@@ -1,4 +1,4 @@
-use super::{ByteEdit, CalibrationKind, Edit, FirmwareError, Image, Profile, sum};
+use super::{CalibrationKind, FirmwareError, Image, Profile, append_edits, sum};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PassportField {
@@ -97,23 +97,9 @@ impl Image {
             append_edits(&mut edits, &self.data, payload, &text[..width]);
             append_edits(&mut edits, &self.data, payload + width, &[checksum as u8]);
         }
-        if !edits.is_empty() {
-            self.commit(Edit::Calibration(edits));
-        }
+        self.commit_byte_edits(edits);
         Ok(())
     }
-}
-
-fn append_edits(edits: &mut Vec<ByteEdit>, bytes: &[u8], start: usize, payload: &[u8]) {
-    edits.extend(payload.iter().enumerate().filter_map(|(index, &after)| {
-        let address = start + index;
-        let before = bytes[address];
-        (before != after).then_some(ByteEdit {
-            address,
-            before,
-            after,
-        })
-    }));
 }
 
 fn passport_text(bytes: &[u8], (address, width): (usize, usize)) -> Option<&str> {
