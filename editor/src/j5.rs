@@ -449,4 +449,5 @@ fn field(bytes: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "tests/j5.rs"]
 mod tests;

@@ -595,4 +595,5 @@ fn checksums(profile: Profile, bytes: &[u8]) -> Vec<Checksum> {
 }
 
 #[cfg(test)]
+#[path = "tests/firmware.rs"]
 mod tests;
