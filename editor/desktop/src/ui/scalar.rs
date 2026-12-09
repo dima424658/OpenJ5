@@ -5,17 +5,16 @@ use eframe::egui::{self, Ui};
 use janvar_editor::firmware::{Image, Parameter};
 
 pub fn show(ui: &mut Ui, value: f64, unit: &str, selected: bool) -> egui::Response {
-    ui.label(theme::caption(if unit.is_empty() {
-        "Значение"
-    } else {
-        unit
-    }));
     let fill = if selected {
         SELECTED_CELL
     } else {
         theme::heat(0.5)
     };
-    table::number_cell(ui, value, fill, 112.0)
+    let response = table::number_cell(ui, value, fill, 112.0);
+    if !unit.is_empty() {
+        ui.label(theme::caption(unit));
+    }
+    response
 }
 
 pub fn fan_details(ui: &mut Ui, image: &Image, parameter: Parameter) -> Option<Parameter> {

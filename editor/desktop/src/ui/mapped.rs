@@ -92,12 +92,6 @@ impl MappedEditor {
                 },
                 value: current.to_string(),
                 saved: (saved != current).then(|| saved.to_string()),
-                address: calibration
-                    .byte_address(selected)
-                    .expect("valid node address"),
-                bytes: calibration
-                    .cell_bytes(image, selected)
-                    .expect("valid node bytes"),
                 step: calibration.step(),
                 writable,
                 note,
@@ -168,12 +162,24 @@ impl MappedEditor {
         let columns = calibration.shape()[0];
         let (min, max) = theme::value_range(&values);
         let rows = calibration.shape().get(1).copied().unwrap_or(1);
+        let axis_captions = || {
+            [0, 1].map(|axis| {
+                entry
+                    .axis_label(axis)
+                    .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+            })
+        };
         if let Some(surface) = surface
             && let [_, _] = *calibration.shape()
         {
-            if let Some(selection) =
-                surface.show_values(ui, [columns, rows], &values, ["Столбец", "Строка", unit])
-            {
+            let [x, y] = axis_captions();
+            if let Some(selection) = surface.show_values(
+                ui,
+                [columns, rows],
+                &values,
+                cursor.index,
+                [x.as_deref().unwrap_or(""), y.as_deref().unwrap_or(""), unit],
+            ) {
                 selection.apply(cursor, false);
             }
             return Ok(());
@@ -239,7 +245,7 @@ impl MappedEditor {
                     }
                     None => {}
                 }
-            } else {
+            } else if show_graph {
                 ui.label(theme::caption(x_label));
             }
             let coordinates = x.iter().map(|&coordinate| {
@@ -275,6 +281,10 @@ impl MappedEditor {
                     inspector::focus_value(ui, egui::Id::unique(INPUT_ID), &self.input);
                 }
             }
+            if !show_graph {
+                ui.add_space(6.0);
+                table::value_legend(ui, [format_table_value(min), format_table_value(max)], unit);
+            }
             return Ok(());
         }
         let x_labels: Vec<_> = (0..columns)
@@ -297,11 +307,7 @@ impl MappedEditor {
         let range = cursor.range;
         let selected = cursor.index;
         let reveal_selected = cells::selection_moved(ui, entry.offset, selected);
-        let captions = [0, 1].map(|axis| {
-            entry
-                .axis_label(axis)
-                .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
-        });
+        let captions = axis_captions();
         table::axis_captions(ui, captions.each_ref().map(|label| label.as_deref()));
         egui::ScrollArea::both()
             .id_salt(entry.offset)
@@ -346,7 +352,11 @@ impl MappedEditor {
                                     current,
                                     active || current,
                                     current && reveal_selected,
-                                    || format!("X {x_label}, Y {label}, {value_text} {unit}"),
+                                    || {
+                                        format!("X {x_label}, Y {label}, {value_text} {unit}")
+                                            .trim_end()
+                                            .to_owned()
+                                    },
                                 );
                                 table::paint_grid_focus(
                                     ui.painter(),
@@ -394,7 +404,7 @@ fn value_unit<'a>(entry: &'a Entry, calibration: &MapCalibration) -> &'a str {
     if calibration.uses_physical_units() {
         &entry.units
     } else {
-        "raw"
+        ""
     }
 }
 

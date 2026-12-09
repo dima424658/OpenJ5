@@ -9,15 +9,16 @@ pub fn show(ui: &mut Ui, input: &mut String, unit: &str) -> Option<Batch> {
                 .hint_text("Значение")
                 .desired_width(100.0),
         );
-        if ui
-            .button("Установить")
-            .on_hover_text(format!("Задать всем точкам это значение, {unit}"))
-            .clicked()
-        {
+        let set_hint = if unit.is_empty() {
+            "Задать всем точкам это значение".to_owned()
+        } else {
+            format!("Задать всем точкам это значение, {unit}")
+        };
+        if ui.button("Установить").on_hover_text(set_hint).clicked() {
             action = Some(Batch::Set);
         }
         ui.horizontal(|ui| {
-            if ui.button(format!("Сдвиг {unit}")).clicked() {
+            if ui.button(format!("Сдвиг {unit}").trim_end()).clicked() {
                 action = Some(Batch::Shift);
             }
             if ui.button("Сдвиг %").clicked() {

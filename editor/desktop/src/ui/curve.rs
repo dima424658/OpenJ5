@@ -1,7 +1,7 @@
-use super::Selection;
 use super::cells::{CellRange, Cursor};
 use super::curve_plot::{drag_point, draw_y_axis};
 use super::theme::{self, BG, LINE, MINT, MUTED};
+use super::{Selection, table};
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
 use janvar_editor::firmware::{Image, Parameter, idle_temperature};
 
@@ -17,7 +17,6 @@ pub fn show(
     let mut selection = if show_graph {
         show_plot(ui, image, cursor.index, &mut values)?
     } else {
-        ui.label(theme::caption("Температура, °C"));
         None
     };
     let coordinates = (0..values.len())
@@ -41,6 +40,11 @@ pub fn show(
         !show_graph,
     ) {
         selection = Some(points_selection);
+    }
+    if !show_graph {
+        let (min, max) = theme::value_range(&values);
+        ui.add_space(6.0);
+        table::legend(ui, Parameter::Idle, min, max);
     }
     Ok(selection)
 }

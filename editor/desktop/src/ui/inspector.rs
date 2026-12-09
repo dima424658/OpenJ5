@@ -31,8 +31,6 @@ pub struct CellDetails<'a> {
     pub location: Option<String>,
     pub value: String,
     pub saved: Option<String>,
-    pub address: usize,
-    pub bytes: &'a [u8],
     pub step: f64,
     pub writable: bool,
     pub note: Option<&'a str>,
@@ -59,8 +57,6 @@ pub fn show_known(
             value: labels::format_value(parameter, info.value),
             saved: (info.saved_raw != info.raw)
                 .then(|| labels::format_value(parameter, info.saved_value)),
-            address: info.address,
-            bytes: std::slice::from_ref(&info.raw),
             step: spec.step,
             writable: parameter.writable(),
             note: Some(labels::parameter_description(parameter)),
@@ -132,21 +128,8 @@ pub fn show(
             action = Some(ValueAction::Batch(operation));
         }
     }
-    ui.add_space(4.0);
-    property(ui, "Адрес", format!("0x{:04X}", cell.address));
-    match cell.bytes {
-        [byte] => property(ui, "Байт", format!("0x{byte:02X}")),
-        bytes => property(
-            ui,
-            "Байты",
-            bytes
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
-    }
     if let Some(saved) = cell.saved {
+        ui.add_space(4.0);
         property(ui, "Сохранено", format!("{saved} {}", cell.unit).trim_end());
         if cell.writable && ui.small_button("Вернуть сохранённое").clicked() {
             action = Some(ValueAction::Restore);

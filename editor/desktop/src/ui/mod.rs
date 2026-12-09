@@ -503,7 +503,8 @@ impl Editor {
         let selection = match self.parameter() {
             Some(parameter @ Parameter::Ignition) => {
                 if self.view == View::Surface {
-                    self.surface.show(ui, &self.image, parameter)
+                    self.surface
+                        .show(ui, &self.image, parameter, self.cursor.index)
                 } else {
                     table::show(ui, &self.image, parameter, self.cursor)
                 }
@@ -1431,14 +1432,12 @@ mod tests {
                 _ => None,
             })
         };
-        for label in [
-            "Выбранная ячейка",
-            "Применить",
-            "Все точки",
-            "Адрес",
-            "Байт",
-        ] {
+        for label in ["Выбранная ячейка", "Применить", "Все точки"]
+        {
             assert!(position(label).is_some(), "Missing {label}");
+        }
+        for label in ["Адрес", "Байт", "Байты"] {
+            assert!(position(label).is_none(), "Unexpected {label}");
         }
         let plus = position("+").unwrap();
         frame(
