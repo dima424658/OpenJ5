@@ -80,3 +80,28 @@ impl Layout {
         .unwrap_or(RomMode::Unknown)
     }
 }
+
+/// CTP 3.21, 0x50100C. Each scan keeps the first and last match independently.
+pub(super) fn ctp_edits(data: &[u8]) -> Vec<super::ByteEdit> {
+    let mut edits = Vec::new();
+    for (low, distance, replacement) in [(0x51, 8, [0, 0]), (0xDA, 16, [0x54, 0x7F])] {
+        let mut sites = data
+            .windows(distance + 2)
+            .take(0x5FBE)
+            .enumerate()
+            .filter(|(_, window)| window.starts_with(&[0x90, 0x60, low, 0xE4]))
+            .filter_map(|(base, window)| {
+                window
+                    .windows(2)
+                    .position(|pair| pair[0] == 0x44 && (low == 0x51 || pair[1] == 0x80))
+                    .map(|offset| base + offset)
+            });
+        if let Some(first) = sites.next() {
+            super::append_edits(&mut edits, data, first, &replacement);
+            if let Some(last) = sites.next_back().filter(|last| *last != first) {
+                super::append_edits(&mut edits, data, last, &replacement);
+            }
+        }
+    }
+    edits
+}

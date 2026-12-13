@@ -3,11 +3,11 @@ use crate::test_fixtures::{AIR_CHARGE, FAN_OFF, FAN_ON, IDLE, IGNITION};
 
 const L19_MAPS: &[(&[u8], Build)] = &[
     (
-        include_bytes!("../../../bins/J5V05L19_738.j5"),
+        include_bytes!("../../../bins/J5V05L19_0738.j5"),
         Build::Ctp0738,
     ),
     (
-        include_bytes!("../../../bins/J5V05L19_738_f.j5"),
+        include_bytes!("../../../bins/J5V05L19_0738_f.j5"),
         Build::Ctp0738,
     ),
     (
@@ -38,19 +38,14 @@ const I02_MAPS: &[(&[u8], Build)] = &[
     ),
 ];
 
-fn matched(bytes: &[u8], fixtures: &[(&[u8], Build)]) -> Result<Catalog, MapError> {
-    let reference = Catalog::parse(fixtures[0].0).unwrap();
-    Catalog::parse(bytes)?.with_reference(&reference)
-}
-
 #[test]
-fn identifies_build_and_record_layout_in_all_eight_files() {
+fn identifies_format_and_selects_resolver_for_all_eight_files() {
     for (fixtures, count) in [(L19_MAPS, 317), (I02_MAPS, 255)] {
         for (index, &(bytes, build)) in fixtures.iter().enumerate() {
-            let map = matched(bytes, fixtures).unwrap();
+            let map = Catalog::parse(bytes).unwrap();
             assert_eq!(map.build(), build);
-            let expected = count + usize::from(fixtures == L19_MAPS && build == Build::Ctp0923) * 2;
-            assert_eq!(map.entries.len(), expected);
+            assert_eq!(map.format(), Some(Format::Ctm03));
+            assert_eq!(map.entries.len(), count);
             for id in [IGNITION, IDLE, FAN_ON, FAN_OFF, AIR_CHARGE] {
                 let entry = &map.entries[map.find(id).unwrap()];
                 assert!(!entry.path.is_empty());
@@ -68,63 +63,12 @@ fn identifies_build_and_record_layout_in_all_eight_files() {
 }
 
 #[test]
-fn build_comes_from_ctm_header_even_if_filename_misleads() {
+fn resolver_ignores_filename() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("renamed_0738.j5");
     std::fs::write(&path, L19_MAPS[2].0).unwrap();
     let map = Catalog::parse(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(map.build(), Build::Ctp0923);
-}
-
-#[test]
-fn reads_0923_axes_and_units_without_a_reference_map() {
-    let map = Catalog::parse(L19_MAPS[2].0).unwrap();
-    let idle = &map.entries()[map.find(IDLE).unwrap()];
-    assert_eq!(idle.axis_label(0), Some("Температура, град.С"));
-    assert_eq!(idle.units, "Обороты, об/мин");
-    assert_eq!(idle.axes, [Some([-40.0, 150.0])]);
-
-    let ignition = &map.entries()[map.find(IGNITION).unwrap()];
-    assert_eq!(ignition.axis_label(0), Some("Обороты коленвала, об/мин"));
-    assert_eq!(
-        ignition.axis_label(1),
-        Some("Цикловое наполнение,\nмг/цикл")
-    );
-    assert_eq!(ignition.units, "УОЗ, гр.п.к.в.");
-}
-
-#[test]
-fn rejected_0923_special_axis_keeps_its_coordinates_unavailable() {
-    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let map = Catalog::parse(L19_MAPS[2].0).unwrap();
-    let entry = &map.entries()[map.find([0xE2, 0x26, 0xDB, 0x35]).unwrap()];
-    assert_eq!(entry.axes, [Some([5.6, 17.6])]);
-    assert_eq!(entry.tags, ["!040-60BC-60BD-0.093"]);
-    assert!(entry.axis_values(&image, 0).is_none());
-}
-
-#[test]
-fn leaves_unmatched_0923_fields_unresolved() {
-    let map = matched(L19_MAPS[2].0, L19_MAPS).unwrap();
-    let entry = map
-        .entries
-        .iter()
-        .find(|entry| entry.id == [0x12, 0x3C, 0xF7, 0xB3])
-        .unwrap();
-    assert_eq!(entry.units, "об/мин");
-    assert!(entry.title.is_none());
-    assert!(entry.path.is_empty());
-    assert_eq!(entry.address, None);
-}
-
-#[test]
-fn refuses_cross_family_maps_in_both_directions() {
-    for &(bytes, _) in L19_MAPS {
-        assert!(matched(bytes, I02_MAPS).is_err());
-    }
-    for &(bytes, _) in I02_MAPS {
-        assert!(matched(bytes, L19_MAPS).is_err());
-    }
 }
 
 #[test]
@@ -140,41 +84,10 @@ fn rejects_unknown_signature_and_truncated_records() {
 }
 
 #[test]
-fn refuses_write_access_when_0738_address_differs() {
-    let mut map = L19_MAPS[0].0.to_vec();
-    let offset = parse(&map)
-        .unwrap()
-        .entries
-        .into_iter()
-        .find(|entry| entry.id == FAN_ON)
-        .unwrap()
-        .offset;
-    map[offset + 0x45 + 4] ^= 1;
-    assert!(matches!(
-        matched(&map, L19_MAPS),
-        Err(MapError::IncompatibleMap)
-    ));
-}
-
-#[test]
-fn rejects_a_0923_reference_instead_of_inventing_missing_fields() {
-    let reference = Catalog::parse(L19_MAPS[2].0).unwrap();
-    let catalog = Catalog::parse(L19_MAPS[3].0).unwrap();
-    assert!(matches!(
-        catalog.with_reference(&reference),
-        Err(MapError::InvalidReference)
-    ));
-}
-
-#[test]
 fn checkbox_labels_and_addresses_match_between_all_map_variants() {
     for fixtures in [L19_MAPS, I02_MAPS] {
-        let reference = Catalog::parse(fixtures[0].0).unwrap();
         for &(data, _) in fixtures {
-            let map = Catalog::parse(data)
-                .unwrap()
-                .with_reference(&reference)
-                .unwrap();
+            let map = Catalog::parse(data).unwrap();
             let flags: Vec<_> = map
                 .entries()
                 .iter()
@@ -210,7 +123,7 @@ fn mapped_calibrations_read_write_and_round_trip_with_each_build() {
     use crate::firmware::{Image, MappedError};
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     for &(data, _) in L19_MAPS {
-        let catalog = matched(data, L19_MAPS).unwrap();
+        let catalog = Catalog::parse(data).unwrap();
         let mut image = Image::new(stock.to_vec()).unwrap();
         let lookup = |name: &str| {
             catalog
@@ -260,17 +173,14 @@ fn mapped_calibrations_read_write_and_round_trip_with_each_build() {
                 missing += 1;
             }
         }
-        assert_eq!(
-            missing,
-            3 + usize::from(catalog.build() == Build::Ctp0923) * 2
-        );
+        assert_eq!(missing, 3);
     }
 }
 
 #[test]
 fn packed_tables_preserve_other_fields_in_the_same_byte() {
     use crate::firmware::Image;
-    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
+    let catalog = Catalog::parse(L19_MAPS[0].0).unwrap();
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     let mut image = Image::new(stock.to_vec()).unwrap();
     let find = |title| {
@@ -299,7 +209,7 @@ fn packed_tables_preserve_other_fields_in_the_same_byte() {
 #[test]
 fn special_address_resolution_uses_bin_content_for_every_entry() {
     use crate::firmware::{Image, MappedError};
-    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
+    let catalog = Catalog::parse(L19_MAPS[0].0).unwrap();
     let stock = include_bytes!("../../../bins/J5v05l19.bin");
     let absent = Image::new(stock.to_vec()).unwrap();
     let mut data = stock.to_vec();
@@ -330,7 +240,7 @@ fn missing_addresses_are_reported_independently_of_the_entry_title() {
     use crate::firmware::{Image, MappedError};
     let stock = include_bytes!("../../../bins/J5v13i02.bin");
     let image = Image::new(stock.to_vec()).unwrap();
-    let mut map = matched(I02_MAPS[0].0, I02_MAPS).unwrap();
+    let mut map = Catalog::parse(I02_MAPS[0].0).unwrap();
     let entry = map
         .entries
         .iter_mut()
@@ -363,7 +273,7 @@ fn l19_startup_fuel_curves_match_ctp_graphs() {
         ),
     ];
     for &(bytes, _) in L19_MAPS {
-        let catalog = matched(bytes, L19_MAPS).unwrap();
+        let catalog = Catalog::parse(bytes).unwrap();
         for (id, expected, step) in samples {
             let entry = catalog
                 .entries()
@@ -395,7 +305,7 @@ fn warmup_ignition_curve_pairs_temperature_with_signed_correction() {
     use crate::firmware::Image;
 
     let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let catalog = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
+    let catalog = Catalog::parse(L19_MAPS[0].0).unwrap();
     let entry = catalog
         .entries()
         .iter()
@@ -419,10 +329,16 @@ fn mapped_edits_round_and_clamp_before_writing() {
     use crate::firmware::Image;
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let map = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
+    let map = Catalog::parse(L19_MAPS[0].0).unwrap();
     let ignition = &map.entries()[map.find(IGNITION).unwrap()];
     let ignition = ignition.numeric(&image).unwrap();
-    for (input, expected) in [(-25.3, -25.5), (99.2, 63.5), (-90.7, -64.0)] {
+    for (input, expected) in [
+        (-1.25, -1.0),
+        (1.25, 1.0),
+        (-25.3, -25.5),
+        (99.2, 63.5),
+        (-90.7, -64.0),
+    ] {
         ignition.set(&mut image, 17, input).unwrap();
         assert_eq!(ignition.value(&image, 17), Some(expected));
     }
@@ -441,7 +357,7 @@ fn mapped_table_batch_updates_all_cells_as_one_edit() {
     use crate::firmware::{Batch, Image};
 
     let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let map = matched(L19_MAPS[0].0, L19_MAPS).unwrap();
+    let map = Catalog::parse(L19_MAPS[0].0).unwrap();
     let table = map.entries()[map.find(IGNITION).unwrap()]
         .numeric(&image)
         .unwrap();
@@ -475,25 +391,31 @@ fn standard_ignition_axes_follow_the_map_variant() {
     ] {
         let image = Image::new(bytes.to_vec()).unwrap();
         for (index, &(bytes, _)) in fixtures.iter().enumerate() {
-            let map = matched(bytes, fixtures).unwrap();
+            let map = Catalog::parse(bytes).unwrap();
             let entry = &map.entries()[map.find(IGNITION).unwrap()];
             let rpm_scale = if index % 2 == 0 { 1.0 } else { 4.0 / 3.0 };
-            for column in 0..entry.shape[0] {
-                // ResolveSpecial in the two DLLs differs on repeated quantizer bytes.
-                let rpm = match (map.build(), column) {
-                    (Build::Ctp0738, 13) => 5340,
-                    (Build::Ctp0738, 14) => 6300,
-                    (Build::Ctp0738, 15) => 7470,
-                    (Build::Ctp0923, 15) => 7650,
-                    _ => image.rpm(column).unwrap(),
-                };
+            // Observed ResolveSpecial outputs for the two standard binaries.
+            let mut rpm = vec![
+                600, 720, 840, 990, 1170, 1380, 1650, 1950, 2310, 2730, 3210, 3840, 4530,
+            ];
+            rpm.extend(match map.build() {
+                Build::Ctp0738 => [5340, 6300, 7470],
+                Build::Ctp0923 => [5370, 6360, 7650],
+            });
+            assert_eq!(rpm.len(), entry.shape[0]);
+            for (column, rpm) in rpm.into_iter().enumerate() {
                 let expected = f64::from(rpm) * rpm_scale;
                 assert!((entry.axis_value(&image, 0, column).unwrap() - expected).abs() < 1e-8);
             }
+            let (base, step) = if fixtures == L19_MAPS {
+                (40, 32)
+            } else {
+                (29, 28)
+            };
             for row in 0..entry.shape[1] {
                 assert_eq!(
                     entry.axis_value(&image, 1, row),
-                    image.load_axis(row).map(f64::from)
+                    Some((base + step * row) as f64)
                 );
             }
         }
@@ -508,7 +430,7 @@ fn ctm3_selects_the_address_encoding_independently_of_record_order() {
     let key: u32 = 0x1928_EA17;
     compact[6..10].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
 
-    let mut diagnostic = vec![0; LEGACY_RECORD_HEADER + CTM3_LENGTHS[5]];
+    let mut diagnostic = vec![0; RECORD_HEADER + CTM3_LENGTHS[5]];
     diagnostic[0x41..0x45].copy_from_slice(&[0, 5, 0x8F, 0x02]);
     compact.extend_from_slice(&diagnostic);
 
@@ -516,13 +438,12 @@ fn ctm3_selects_the_address_encoding_independently_of_record_order() {
         let entry = &stock.entries()[stock.find(id).unwrap()];
         let start = entry.offset;
         let length = word(source, start + 0x43);
-        let mut record = source[start..start + LEGACY_RECORD_HEADER + length].to_vec();
+        let mut record = source[start..start + RECORD_HEADER + length].to_vec();
         let address = entry.address.unwrap() ^ key;
-        record[LEGACY_RECORD_HEADER + 4..LEGACY_RECORD_HEADER + 8]
-            .copy_from_slice(&address.to_le_bytes());
+        record[RECORD_HEADER + 4..RECORD_HEADER + 8].copy_from_slice(&address.to_le_bytes());
         if id == IDLE {
             record[0x41] = 9;
-            let axis = &mut record[LEGACY_RECORD_HEADER + 0x10..LEGACY_RECORD_HEADER + 0x31];
+            let axis = &mut record[RECORD_HEADER + 0x10..RECORD_HEADER + 0x31];
             axis[0] = 40;
             axis[1..].fill(b'A');
         }
@@ -530,7 +451,8 @@ fn ctm3_selects_the_address_encoding_independently_of_record_order() {
     }
 
     let mut passport = source[FILE_HEADER..0x2EA].to_vec();
-    let address = LEGACY_RECORD_HEADER + PASSPORT_ADDRESS_OFFSET;
+    passport[RECORD_HEADER..RECORD_HEADER + 4].copy_from_slice(b"TEST");
+    let address = RECORD_HEADER + PASSPORT_ADDRESS_OFFSET;
     passport[address..address + 4].copy_from_slice(&(0xFFFF_FF9C ^ key).to_le_bytes());
     assert!(matches!(
         Catalog::parse(&compact),
@@ -550,14 +472,14 @@ fn ctm3_selects_the_address_encoding_independently_of_record_order() {
     let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
     assert_eq!(fan.numeric(&image).unwrap().value(&image, 0), Some(101.0));
 
-    let mut note = vec![0; LEGACY_RECORD_HEADER + CTM3_LENGTHS[4]];
+    let mut note = vec![0; RECORD_HEADER + CTM3_LENGTHS[4]];
     note[..5].copy_from_slice(b"\x04Note");
     note[0x41..0x45].copy_from_slice(&[1, 4, 0x86, 0x12]);
-    note[LEGACY_RECORD_HEADER + 4..LEGACY_RECORD_HEADER + 8].copy_from_slice(&key.to_le_bytes());
+    note[RECORD_HEADER + 4..RECORD_HEADER + 8].copy_from_slice(&key.to_le_bytes());
     let note_start = compact.len();
     compact.extend_from_slice(&note);
     assert_eq!(Catalog::parse(&compact).unwrap().entries().len(), 3);
-    compact[note_start + LEGACY_RECORD_HEADER + 4] ^= 1;
+    compact[note_start + RECORD_HEADER + 4] ^= 1;
     assert!(matches!(
         Catalog::parse(&compact),
         Err(MapError::ConflictingAddressEncoding)
@@ -576,7 +498,7 @@ fn ctm1_reads_the_direct_address_and_shifted_scalar_fields() {
     let entry = &stock.entries()[stock.find(FAN_ON).unwrap()];
     let mut map = source[..FILE_HEADER].to_vec();
     map[..6].copy_from_slice(b"CTM\x01\x00\x00");
-    let start = entry.offset + LEGACY_RECORD_HEADER;
+    let start = entry.offset + RECORD_HEADER;
     let mut record = source[entry.offset..start].to_vec();
     record[0x43..0x45].copy_from_slice(&(CTM1_LENGTHS[3] as u16).to_le_bytes());
     map.extend_from_slice(&record);
@@ -586,7 +508,7 @@ fn ctm1_reads_the_direct_address_and_shifted_scalar_fields() {
     map.extend_from_slice(&body[12..body.len() - 2]);
 
     let tuner = Catalog::parse(&map).unwrap();
-    assert_eq!(tuner.build(), Build::OnlineTuner);
+    assert_eq!(tuner.format(), Some(Format::Ctm01));
     let fan = &tuner.entries()[tuner.find(FAN_ON).unwrap()];
     let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
     assert_eq!(fan.address, Some(0x60C8));
@@ -624,7 +546,7 @@ fn split_dmr_words_and_transposed_cells_edit_their_own_bytes() {
     let mut bytes = L19_MAPS[0].0.to_vec();
     let map = Catalog::parse(&bytes).unwrap();
     let table = &map.entries()[map.find(IGNITION).unwrap()];
-    bytes[table.offset + LEGACY_RECORD_HEADER + 0x2AF] = 1;
+    bytes[table.offset + RECORD_HEADER + 0x2AF] = 1;
     let map = Catalog::parse(&bytes).unwrap();
     let table = map.entries()[map.find(IGNITION).unwrap()]
         .numeric(&image)
@@ -675,14 +597,10 @@ fn special_axes_match_the_resolver_on_l19() {
 #[test]
 fn table_axes_use_independent_ranges_and_preserve_row_count() {
     let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    for &(source, build) in [L19_MAPS[0], L19_MAPS[2]].iter() {
+    for &(source, _) in [L19_MAPS[0], L19_MAPS[2]].iter() {
         let map = Catalog::parse(source).unwrap();
         let entry = &map.entries()[map.find(IGNITION).unwrap()];
-        let (header, x_min, y_min, tag) = if build == Build::Ctp0738 {
-            (0x45, 0x278, 0x29a, 0x73)
-        } else {
-            (0x4c, 0x25, 0x45, 0xc0)
-        };
+        let (header, x_min, y_min, tag) = (0x45, 0x278, 0x29a, 0x73);
         let mut bytes = source.to_vec();
         let body = &mut bytes[entry.offset + header..];
         body[tag..tag + 512].fill(0);
@@ -699,31 +617,108 @@ fn table_axes_use_independent_ranges_and_preserve_row_count() {
 }
 
 #[test]
-fn ctm4_uses_its_own_storage_mask_and_table_order_with_reference_coefficients() {
-    let source = L19_MAPS[2].0;
-    let original = Catalog::parse(source).unwrap();
-    let entry = &original.entries()[original.find(IGNITION).unwrap()];
-    let start = entry.offset + 0x4C;
-    let mut bytes = source.to_vec();
-    bytes[start + 0x21] = 0; // unsigned byte
-    bytes[start + 0x24] = 1; // column major
-    bytes[start + 0x5D..start + 0x5F].copy_from_slice(&0xF0_u16.to_le_bytes());
-    let map = matched(&bytes, L19_MAPS).unwrap();
-    let entry = &map.entries()[map.find(IGNITION).unwrap()];
-    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
-    let calibration = entry.numeric(&image).unwrap();
-    let address = entry.address.unwrap() as usize + entry.shape[1];
-    assert_eq!(calibration.byte_address(1), Some(address));
-    assert_eq!(
-        calibration.value(&image, 1),
-        Some(f64::from(image.bytes()[address] >> 4) * 0.5)
-    );
-
-    bytes[start + 0x21] = 0xFE;
-    let map = matched(&bytes, L19_MAPS).unwrap();
-    let entry = &map.entries()[map.find(IGNITION).unwrap()];
+fn rejects_ctm04() {
+    let mut bytes = L19_MAPS[2].0.to_vec();
+    bytes[3..6].copy_from_slice(&[4, 0, 0]);
     assert!(matches!(
-        entry.numeric(&image),
-        Err(MappedError::UnsupportedEncoding)
+        Catalog::parse(&bytes),
+        Err(MapError::UnsupportedFormat)
     ));
+}
+
+#[test]
+fn selects_rpm_algorithm_from_distribution_marker() {
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    let mut bytes = L19_MAPS[2].0.to_vec();
+    for (marker, detected, rpm) in [
+        ([0x1a, 0x85, 0xa3, 0x35], Some(Build::Ctp0738), 7470.),
+        ([0x0f, 0x51, 0x98, 0x04], Some(Build::Ctp0923), 7650.),
+        ([0; 4], None, 7470.),
+    ] {
+        bytes[6..10].copy_from_slice(&marker);
+        assert_eq!(Build::from_header(&bytes), detected);
+        let map = Catalog::parse(&bytes).unwrap();
+        assert_eq!(map.format(), Some(Format::Ctm03));
+        let entry = &map.entries()[map.find(IGNITION).unwrap()];
+        assert_eq!(entry.axis_value(&image, 0, 15), Some(rpm));
+    }
+}
+
+#[test]
+fn both_distributions_decode_identical_stock_records() {
+    for fixtures in [L19_MAPS, I02_MAPS] {
+        for variant in 0..2 {
+            let first = Catalog::parse(fixtures[variant].0).unwrap();
+            let mut second = Catalog::parse(fixtures[variant + 2].0).unwrap();
+            // Compare decoded records independently of the RPM resolver.
+            for entry in &mut second.entries {
+                entry.build = first.build();
+            }
+            assert_eq!(first.entries(), second.entries());
+        }
+    }
+}
+
+#[test]
+fn mapped_writes_follow_addresses_across_the_whole_image() {
+    let mut image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    for variant in [0, 2] {
+        let map = Catalog::parse(L19_MAPS[variant].0).unwrap();
+        let mut entry = map.entries()[map.find(FAN_ON).unwrap()].clone();
+        for address in [
+            0, 0x4FB0, 0x5800, 0x5E00, 0x6010, 0xA000, 0xB6FD, 0xF930, 0xFE00, 0xFFFF,
+        ] {
+            entry.address = Some(address);
+            let cal = entry.numeric(&image).unwrap();
+            cal.set(&mut image, 0, 2.0).unwrap(); // raw 42
+            image.set_flag(address as u16, 0, true).unwrap();
+            assert_eq!(image.bytes()[address as usize], 43);
+            assert_eq!(cal.value(&image, 0), Some(3.0));
+            if address != 0xFFFF {
+                // Flash checksum is regenerated on save.
+                let reopened = Image::new(image.to_bin()).unwrap();
+                assert_eq!(
+                    entry.numeric(&reopened).unwrap().value(&reopened, 0),
+                    Some(3.0)
+                );
+            }
+        }
+        entry.shape = vec![2];
+        assert!(entry.numeric(&image).is_err()); // second byte outside BIN
+        entry.address = Some(0x6009);
+        let cal = entry.numeric(&image).unwrap();
+        cal.set_cells(&mut image, [(0, 2.), (1, 2.)]).unwrap();
+        assert_eq!(&image.to_bin()[0x6009..0x600B], &[42, 42]);
+    }
+}
+
+#[test]
+#[ignore = "requires both CTP installations"]
+fn detects_markers_in_installed_j5_maps() {
+    use std::{env, fs, path::PathBuf};
+    let old = PathBuf::from(env::var_os("JANVAR_CTP_DIR").unwrap()).join("ctp321-0738-full");
+    let new = PathBuf::from(env::var_os("JANVAR_CTP_0923_DIR").unwrap());
+    for (root, expected) in [(old, Build::Ctp0738), (new, Build::Ctp0923)] {
+        let mut count = 0;
+        for file in fs::read_dir(root).unwrap() {
+            let path = file.unwrap().path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("j5"))
+            {
+                continue;
+            }
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(
+                Build::from_header(&bytes),
+                Some(expected),
+                "{}",
+                path.display()
+            );
+            assert_eq!(Catalog::parse(&bytes).unwrap().build(), expected);
+            count += 1;
+        }
+        assert!(count > 0);
+        println!("CTP {expected}: {count} maps");
+    }
 }

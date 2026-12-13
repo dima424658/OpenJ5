@@ -69,7 +69,6 @@ pub struct Editor {
     native_menu: Option<menu::NativeMenu>,
     image: Option<Image>,
     catalog: Catalog,
-    reference_0738: Option<Catalog>,
     links_path: Option<PathBuf>,
     links_dialog: Option<links::Dialog>,
     directories: directories::Directories,
@@ -110,7 +109,6 @@ impl Editor {
             passport: passport::Passport::default(),
             navigation: Navigation::new(&catalog),
             catalog,
-            reference_0738: None,
             links_path: storage
                 .and_then(|storage| eframe::get_value::<Option<PathBuf>>(storage, "ctp_lin"))
                 .flatten(),

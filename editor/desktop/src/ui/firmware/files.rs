@@ -3,7 +3,7 @@ use crate::ui::style::{self, DANGER};
 use crate::ui::theme;
 use crate::ui::{Editor, FileAction};
 use eframe::egui;
-use janvar_editor::ctm::{Build, Catalog};
+use janvar_editor::ctm::Catalog;
 use janvar_editor::firmware::{self, SaveMode};
 use janvar_editor::lin::{LinkFile, j5_signature};
 use std::path::{Component, Path, PathBuf};
@@ -31,7 +31,6 @@ impl Editor {
         self.change_count_cache = None;
         self.source = Some(path.clone());
         self.destination = None;
-        self.reference_0738 = None;
         self.links_dialog = None;
         let links = self.links_path.clone();
         let bin_dir = parent_dir(&path);
@@ -153,28 +152,13 @@ impl Editor {
         Ok(Some((path, catalog)))
     }
 
-    pub(super) fn show_linked_map(&mut self, path: &Path, mut catalog: Catalog) {
-        let mut incomplete = false;
-        match catalog.build() {
-            Build::OnlineTuner => {}
-            Build::Ctp0738 => self.reference_0738 = Some(catalog.clone()),
-            Build::Ctp0923 => {
-                incomplete = !self
-                    .reference_0738
-                    .as_ref()
-                    .is_some_and(|reference| catalog.fill_from_reference(reference).is_ok());
-            }
-        }
+    pub(super) fn show_linked_map(&mut self, path: &Path, catalog: Catalog) {
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
             .into_owned();
-        self.notice = Some(if incomplete {
-            format!("Загружена карта {name} · часть калибровок требует карты 0738")
-        } else {
-            format!("Загружена карта {name}")
-        });
+        self.notice = Some(format!("Загружена карта {name}"));
         self.set_catalog(catalog, name);
         self.directories.opened_map(path);
     }

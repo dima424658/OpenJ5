@@ -172,6 +172,46 @@ impl Image {
     }
 }
 
+/// CTP 3.21 (0x4EBCA4) synchronizes raw KWP payloads before the Flash sum.
+/// Unlike the text editor, this path accepts arbitrary bytes and repairs reply sums.
+pub(super) fn synchronize(bytes: &mut [u8]) {
+    use PassportField::*;
+    let find = |pattern: &[u8]| {
+        bytes[PASSPORT_START..PASSPORT_END]
+            .windows(pattern.len())
+            .position(|w| w == pattern)
+            .map(|i| PASSPORT_START + i)
+    };
+    let raw = find(&[0, b'2', b'1'])
+        .or_else(|| find(&[0x22, b'2', b'1']))
+        .map(|marker| marker + 1);
+    let replies = PassportField::ALL.map(|field| (field, find(&field.reply_header())));
+    for (field, start) in replies {
+        let Some(start) = start else { continue };
+        let payload = start + REPLY_HEADER_SIZE;
+        let end = payload + field.width();
+        if end >= bytes.len() {
+            continue;
+        }
+        match field {
+            HardwareNumber => bytes.copy_within(payload..payload + 4, 0x6040),
+            SoftwareIdentifier => bytes.copy_within(payload..end, 0x6020),
+            ProgrammingDate => bytes.copy_within(payload..end, 0x6030),
+            _ => {}
+        }
+        if let Some(base) = raw {
+            let target = base + raw_offset(field);
+            if target + field.width() <= bytes.len() {
+                bytes.copy_within(payload..end, target);
+                if field == HardwareNumber {
+                    bytes[target..target + 2].copy_from_slice(b"21");
+                }
+            }
+        }
+        bytes[end] = sum(&bytes[start..end]) as u8;
+    }
+}
+
 fn raw_offset(field: PassportField) -> usize {
     RAW_ORDER
         .iter()

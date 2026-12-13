@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::tests::{FAN_ON, IGNITION, calibration, sample_editor};
+use janvar_editor::ctm::Build;
 
 const MAP_0923: &[u8] = include_bytes!("../../../../../../bins/J5v05l19_0923.j5");
 
@@ -96,7 +97,7 @@ fn opening_bin_resolves_the_package_lin_from_above_the_bin_folder() {
 }
 
 #[test]
-fn switching_link_files_can_use_the_previously_linked_0738_reference() {
+fn switching_lin_updates_the_rpm_resolver() {
     let directory = tempfile::tempdir().unwrap();
     let bin = directory.path().join("custom.bin");
     let maps = directory.path().join("maps");
@@ -108,7 +109,7 @@ fn switching_link_files_can_use_the_previously_linked_0738_reference() {
     std::fs::write(&map, MAP_0923).unwrap();
     std::fs::write(
         maps.join("J5REVIEW_0738.j5"),
-        include_bytes!("../../../../../../bins/J5V05L19_738.j5"),
+        include_bytes!("../../../../../../bins/J5V05L19_0738.j5"),
     )
     .unwrap();
 
@@ -124,36 +125,6 @@ fn switching_link_files_can_use_the_previously_linked_0738_reference() {
     assert_eq!(
         calibration(image, &editor.catalog, FAN_ON).value(image, 0),
         Some(101.0)
-    );
-}
-
-#[test]
-fn opening_a_0923_map_without_a_0738_reference_shows_available_entries() {
-    let directory = tempfile::tempdir().unwrap();
-    let bin = directory.path().join("J5V05L19.bin");
-    let map = directory.path().join("J5V05L19_0923.j5");
-    std::fs::write(&bin, crate::ui::tests::SAMPLE).unwrap();
-    std::fs::write(&map, MAP_0923).unwrap();
-
-    let mut editor = Editor::new(&egui::Context::default(), Some(bin), None);
-    assert!(editor.catalog.entries().is_empty());
-    let lin = directory.path().join("current.lin");
-    std::fs::write(&lin, "[A8BFB945]\nMapFile=J5V05L19_0923.j5\n").unwrap();
-    editor.open_links(lin).unwrap();
-    assert_eq!(editor.catalog.build(), Build::Ctp0923);
-    assert!(
-        editor
-            .catalog
-            .entries()
-            .iter()
-            .any(|entry| !entry.flags.is_empty())
-    );
-    assert!(
-        editor
-            .notice
-            .as_deref()
-            .unwrap()
-            .contains("требует карты 0738")
     );
 }
 
@@ -259,6 +230,10 @@ fn reads_ls_and_trs_catalogs_selected_by_lin() {
         assert_eq!(editor.catalog_source, name);
         assert_eq!(editor.catalog.entries().len(), entries);
         let image = editor.image.as_ref().unwrap();
+        let mut renamed = image.bytes().to_vec();
+        renamed[0x6020..0x6028].copy_from_slice(b"NONAME\xff\0");
+        let renamed = janvar_editor::firmware::Image::new(renamed).unwrap();
+        assert_eq!(renamed.to_bin(), image.to_bin()); // Same KWP passport.
         let mut total = 0;
         for entry in editor.catalog.entries() {
             assert!(entry.title.is_some(), "{name} at {}", entry.offset);
@@ -267,15 +242,90 @@ fn reads_ls_and_trs_catalogs_selected_by_lin() {
             }
             for (axis, &count) in entry.shape.iter().enumerate() {
                 let coordinates = entry.axis_values(image, axis).unwrap();
+                assert_eq!(entry.axis_values(&renamed, axis).unwrap(), coordinates);
                 assert_eq!(coordinates.len(), count);
                 assert!(coordinates.iter().all(|v| v.is_finite()));
             }
             let calibration = entry.numeric(image).unwrap();
+            let other = entry.numeric(&renamed).unwrap();
+            assert!(other.writable(&renamed));
             for index in 0..calibration.count() {
+                assert_eq!(
+                    other.value(&renamed, index),
+                    calibration.value(image, index)
+                );
                 assert!(calibration.value(image, index).unwrap().is_finite());
             }
             total += calibration.count();
         }
         assert_eq!(total, cells, "{name}");
+        let image = editor.image.as_mut().unwrap();
+        let original = image.bytes().to_vec();
+        for entry in editor.catalog.entries() {
+            if entry.kind == Kind::Bitfield {
+                for flag in &entry.flags {
+                    let before = image.flag(flag.address, flag.bit).unwrap();
+                    image.set_flag(flag.address, flag.bit, !before).unwrap();
+                    assert_eq!(image.flag(flag.address, flag.bit), Some(!before));
+                    assert!(image.undo());
+                }
+                continue;
+            }
+            let cal = entry.numeric(image).unwrap();
+            assert!(cal.writable(image), "{name} {:?}", entry.title);
+            let (low, high) = cal.value_bounds();
+            let targets: Vec<_> = (0..cal.count())
+                .map(|i| {
+                    let current = cal.value(image, i).unwrap();
+                    (i, if current == low { high } else { low })
+                })
+                .collect();
+            cal.set_cells(image, targets.iter().copied()).unwrap();
+            let reopened = janvar_editor::firmware::Image::new(image.to_bin()).unwrap();
+            for (i, target) in targets {
+                assert_eq!(
+                    cal.value(&reopened, i),
+                    Some(target),
+                    "{name} {:?} [{i}]",
+                    entry.title
+                );
+            }
+            assert!(image.undo());
+            assert_eq!(image.bytes(), original);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires both CTP installations and standard BIN files"]
+fn stock_bins_edit_and_save_identically_with_both_lin_databases() {
+    let old = PathBuf::from(std::env::var_os("JANVAR_CTP_DIR").unwrap()).join("ctp321-0738-full");
+    let new = PathBuf::from(std::env::var_os("JANVAR_CTP_0923_DIR").unwrap());
+    for name in ["J5v05l19.bin", "J5v13i02.bin"] {
+        let bin = new.join("Bin-standart/Январь5").join(name);
+        let temp = tempfile::tempdir().unwrap();
+        let altered = temp.path().join("identity.bin");
+        let mut bytes = std::fs::read(&bin).unwrap();
+        bytes[0x600a..0x600e].copy_from_slice(b"ABCD");
+        bytes[0x6020..0x6028].copy_from_slice(b"XY !\xff\0#?");
+        std::fs::write(&altered, bytes).unwrap();
+        for bin in [bin, altered] {
+            let mut results = Vec::new();
+            for (root, build) in [(&old, Build::Ctp0738), (&new, Build::Ctp0923)] {
+                let mut editor = Editor::new(&egui::Context::default(), None, None);
+                editor.directories.maps = root.clone();
+                editor.open_links(root.join("Ctp.lin")).unwrap();
+                editor.open_bin(bin.clone()).unwrap();
+                assert_eq!(editor.catalog.build(), build);
+                let image = editor.image.as_mut().unwrap();
+                let fan = calibration(image, &editor.catalog, FAN_ON);
+                fan.set(image, 0, 98.0).unwrap();
+                let saved = image.to_bin();
+                let reopened = janvar_editor::firmware::Image::new(saved.clone()).unwrap();
+                assert_eq!(fan.value(&reopened, 0), Some(98.0));
+                results.push(saved);
+            }
+            assert_eq!(results[0], results[1]);
+        }
     }
 }

@@ -182,7 +182,7 @@ fn rejects_a_protected_image_before_sending_an_erase() {
 
     let mut bytes = include_bytes!("../../../../bins/J5v05l19.bin").to_vec();
     bytes[0xc000..0xc004].copy_from_slice(&[0x23, 0x03, 0x33, 0x13]);
-    let image = WriteImage::new(Image::new(bytes).unwrap().to_bin()).unwrap();
+    let image = WriteImage::new(Image::new(bytes).unwrap().to_flash_bytes()).unwrap();
     let mut trace = Trace::default();
     let mut session = Session {
         link: TestLink(&mut trace),

@@ -17,6 +17,15 @@ impl Editor {
         ui.add_space(style::GAP_SECTION);
         let mode = image.rom_mode();
         theme::card(ui, |ui| {
+            if matches!(mode, RomMode::Unknown | RomMode::Unsupported)
+                && image.can_disable_rom_control()
+            {
+                ui.label("Обнаружены отдельные инструкции защиты. После отключения доступна отмена правки.");
+                if ui.button("Отключить как в CTP").clicked() {
+                    toggle = Some(false);
+                }
+                return;
+            }
             let color = if mode == RomMode::Stock { MINT } else { ACCENT };
             ui.label(
                 RichText::new(labels::rom_title(mode))
@@ -27,7 +36,7 @@ impl Editor {
             match mode {
                 RomMode::Stock => {
                     ui.label("Комплектация · принудительно включается младший бит.\nКонтрольная сумма · ошибка ПЗУ включается в диагностическую маску.");
-                    if ui.button("Отключить как в CTP 0738").clicked() {
+                    if ui.button("Отключить как в CTP").clicked() {
                         toggle = Some(false);
                     }
                 }

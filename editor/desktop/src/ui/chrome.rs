@@ -54,11 +54,11 @@ pub fn footer(editor: &mut Editor, root: &mut egui::Ui) {
                 } else {
                     ui.label(theme::caption(format!("Карта · {}", editor.catalog_source)));
                     ui.separator();
-                    use janvar_editor::ctm::Build;
-                    let format = match editor.catalog.build() {
-                        Build::OnlineTuner => "CTM 01 · J5 On-Line Tuner",
-                        Build::Ctp0738 => "CTM 03",
-                        Build::Ctp0923 => "CTM 04",
+                    use janvar_editor::ctm::Format;
+                    let format = match editor.catalog.format() {
+                        Some(Format::Ctm01) => "CTM 01",
+                        Some(Format::Ctm03) => "CTM 03",
+                        None => unreachable!("nonempty catalog"),
                     };
                     ui.label(theme::caption(format));
                 }

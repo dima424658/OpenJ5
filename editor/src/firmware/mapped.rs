@@ -117,11 +117,10 @@ pub struct MapCalibration {
     start: usize,
     high_plane: Option<usize>,
     shape: Vec<usize>,
-    software: [u8; 8],
+    map_signature: u32,
     address_token: Option<u32>,
     count: usize,
     encoding: Encoding,
-    writable: bool,
 }
 
 impl MapCalibration {
@@ -152,23 +151,10 @@ impl MapCalibration {
         let size = count
             .checked_mul(stride)
             .ok_or(MappedError::AddressNotFound)?;
-        let mut writable = true;
         for base in std::iter::once(start).chain(high_plane) {
-            let end = base
-                .checked_add(size)
+            base.checked_add(size)
                 .filter(|&end| end <= image.bytes().len())
                 .ok_or(MappedError::AddressNotFound)?;
-            writable &= match address {
-                0xFFFFFC0C..=0xFFFFFC0E => {
-                    base >= 0x4000
-                        && end <= 0xFFF0
-                        && !(base < 0x6050 && end > 0x600A)
-                        && !(base < 0x5A25 && end > 0x5A23)
-                        && !(base < 0xB6FF && end > 0xB6FD)
-                }
-                0xFFFFFF96 => base >= 0x4000 && end <= 0xA000,
-                _ => super::calibration_range(base, end),
-            };
         }
         if high_plane.is_some_and(|high| high.abs_diff(start) < size) {
             return Err(MappedError::AddressNotFound);
@@ -177,15 +163,10 @@ impl MapCalibration {
             start,
             high_plane,
             shape: shape.to_vec(),
-            software: *image
-                .software_id()
-                .as_bytes()
-                .first_chunk()
-                .expect("validated software ID"),
+            map_signature: image.map_signature,
             address_token: (address != packed).then_some(address),
             count,
             encoding,
-            writable,
         })
     }
 
@@ -200,8 +181,7 @@ impl MapCalibration {
         true
     }
     pub fn writable(&self, image: &Image) -> bool {
-        self.writable
-            && self.compatible(image)
+        self.compatible(image)
             && self.address_token.is_none_or(|token| {
                 let packed = self.start as u32 | ((self.high_plane.unwrap_or(0) as u32) << 16);
                 resolve_address(token, image.bytes()) == Some(packed)
@@ -275,7 +255,7 @@ impl MapCalibration {
     }
 
     fn compatible(&self, image: &Image) -> bool {
-        image.software_id().as_bytes() == self.software
+        image.map_signature == self.map_signature
     }
 
     pub fn byte_address(&self, index: usize) -> Option<usize> {
@@ -387,7 +367,7 @@ impl MapCalibration {
             }
             let packed = self
                 .encoding
-                .write(raw.round().clamp(bounds.0, bounds.1), &original);
+                .write(raw.round_ties_even().clamp(bounds.0, bounds.1), &original);
             if let Some(high) = self.high_plane {
                 append_edits(&mut edits, &image.data, address, &packed[..1]);
                 append_edits(
@@ -411,17 +391,19 @@ impl MapCalibration {
 
 fn resolve_address(address: u32, bytes: &[u8]) -> Option<u32> {
     match address {
-        0xFFFFFF96 => (0x200..=0x6000).find_map(|offset| {
-            let sample = bytes.get(offset - 2..offset + 9)?;
-            matches!(
-                &sample[2..],
-                [0x93, 0xC3, 0xC2, 0xAF, 0x25, _, 0xC5, 0xF0, 0x05]
-            )
-            .then(|| {
-                let low = u32::from(u16::from_be_bytes([sample[0], sample[1]]));
-                low | ((low + 0x100) << 16)
+        0xFFFFFF96 => (0x200..=0x6000)
+            .find_map(|offset| {
+                let sample = bytes.get(offset - 2..offset + 9)?;
+                matches!(
+                    &sample[2..],
+                    [0x93, 0xC3, 0xC2, 0xAF, 0x25, _, 0xC5, 0xF0, 0x05]
+                )
+                .then(|| u16::from_be_bytes([sample[0], sample[1]]))
             })
-        }),
+            .and_then(|low| {
+                let high = low.checked_add(0x100)?;
+                Some(u32::from(low) | (u32::from(high) << 16))
+            }),
         token @ 0xFFFFFC0C..=0xFFFFFC0E => {
             let region = 0x4000..0xFFF0;
             let position = bytes

@@ -1,6 +1,5 @@
 use crate::firmware::{CalibrationKind, Encoding, Image, MapCalibration, MappedError, Storage};
 use encoding_rs::WINDOWS_1251;
-use std::collections::HashMap;
 use std::fmt;
 
 use thiserror::Error;
@@ -8,11 +7,9 @@ use thiserror::Error;
 mod axis;
 
 const FILE_HEADER: usize = 0x16;
-const LEGACY_RECORD_HEADER: usize = 0x45;
+const RECORD_HEADER: usize = 0x45;
 const CTM1_LENGTHS: [usize; 6] = [0, 0x1A8, 0x2DC, 0x5F, 0x1270, 0x279];
 const CTM3_LENGTHS: [usize; 6] = [0, 0x1AE, 0x2E2, 0x65, 0x1286, 0x28F];
-const CTM4_LENGTHS: [usize; 6] = [0, 0x18F, 0x2C2, 0x4A, 0x123E, 0x286];
-const PASSPORT_ID: [u8; 4] = [0x22, 0xFA, 0x49, 0xC9];
 const PASSPORT_ADDRESS_OFFSET: usize = 0x45;
 const PASSPORT_ADDRESS: i32 = -100;
 
@@ -26,18 +23,32 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Ctm01,
+    Ctm03,
+}
+
+/// CTP resolver behavior, independent of the map's record format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Build {
     Ctp0738,
     Ctp0923,
-    OnlineTuner,
 }
 
 impl Build {
+    /// Identify a known distribution marker independently of the fallback resolver.
+    fn from_header(data: &[u8]) -> Option<Self> {
+        match data.get(..10)? {
+            b"CTM\x03\x01\x00\x1a\x85\xa3\x35" => Some(Self::Ctp0738),
+            b"CTM\x03\x01\x00\x0f\x51\x98\x04" => Some(Self::Ctp0923),
+            _ => None,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Ctp0738 => "0738",
             Self::Ctp0923 => "0923",
-            Self::OnlineTuner => "J5 On-Line Tuner",
         }
     }
 }
@@ -50,7 +61,7 @@ impl fmt::Display for Build {
 
 #[derive(Debug, Error)]
 pub enum MapError {
-    #[error("Ожидалась карта CTP 0738, CTP 0923 или J5 On-Line Tuner.")]
+    #[error("Поддерживаются только карты CTM 03 и CTM 01.")]
     UnsupportedFormat,
     #[error("Не удалось восстановить маску адресов CTM 03 из служебных записей.")]
     UnsupportedAddressEncoding,
@@ -60,10 +71,6 @@ pub enum MapError {
     InvalidRecord { offset: usize },
     #[error("В карте нет калибровок.")]
     Empty,
-    #[error("В качестве эталона ожидается карта 0738.")]
-    InvalidReference,
-    #[error("Набор и размеры калибровок карты отличаются от эталона.")]
-    IncompatibleMap,
 }
 
 /// One named bit in a CTM bitfield group.
@@ -75,7 +82,7 @@ pub struct Flag {
     pub section: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub path: Vec<String>,
     pub title: Option<String>,
@@ -158,6 +165,7 @@ impl Entry {
 #[derive(Clone)]
 pub struct Catalog {
     entries: Vec<Entry>,
+    format: Option<Format>,
     build: Build,
 }
 
@@ -166,6 +174,7 @@ impl Catalog {
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
+            format: None,
             build: Build::Ctp0738,
         }
     }
@@ -175,70 +184,11 @@ impl Catalog {
         parse(data)
     }
 
-    /// Checks IDs and shapes against a matching 0738 map and fills missing 0923 fields.
-    ///
-    /// Choose the reference for the firmware profile before calling this method.
-    /// Addresses and other fields already present in the map are preserved.
-    pub fn with_reference(mut self, reference: &Self) -> Result<Self, MapError> {
-        self.fill_from_reference(reference)?;
-        Ok(self)
+    pub fn format(&self) -> Option<Format> {
+        self.format
     }
 
-    /// Validates the reference before filling any fields.
-    pub fn fill_from_reference(&mut self, reference: &Self) -> Result<(), MapError> {
-        if reference.build != Build::Ctp0738 {
-            return Err(MapError::InvalidReference);
-        }
-        let index: HashMap<_, _> = self.entries.iter().map(|e| ((e.kind, e.id), e)).collect();
-        let reference_index: HashMap<_, _> = reference
-            .entries
-            .iter()
-            .map(|e| ((e.kind, e.id), e))
-            .collect();
-        if index.len() != self.entries.len()
-            || reference_index.len() != reference.entries.len()
-            || !reference_index.iter().all(|(key, entry)| {
-                index.get(key).is_some_and(|other| {
-                    entry.shape == other.shape
-                        && (self.build == Build::Ctp0923 || other.address == entry.address)
-                        && entry
-                            .flags
-                            .iter()
-                            .map(|flag| (flag.address, flag.bit))
-                            .eq(other.flags.iter().map(|flag| (flag.address, flag.bit)))
-                })
-            })
-        {
-            return Err(MapError::IncompatibleMap);
-        }
-
-        if self.build == Build::Ctp0923 {
-            for entry in &mut self.entries {
-                if let Some(original) = reference_index.get(&(entry.kind, entry.id)) {
-                    entry.title.clone_from(&original.title);
-                    entry.path.clone_from(&original.path);
-                    entry.address = entry.address.or(original.address);
-                    entry.conversion = entry.conversion.or(original.conversion);
-                    if entry.axes.is_empty() {
-                        entry.axes.clone_from(&original.axes);
-                    }
-                    for (axis, label) in entry.axis_labels.iter_mut().enumerate() {
-                        if label.is_empty()
-                            && let Some(original) = original.axis_labels.get(axis)
-                        {
-                            label.clone_from(original);
-                        }
-                    }
-                    if original.units.starts_with(&entry.units) {
-                        entry.units.clone_from(&original.units);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Identifies the file format, which does not establish which app last wrote it.
+    /// Resolver selected from the distribution marker, independently of CTM layout.
     pub fn build(&self) -> Build {
         self.build
     }
@@ -254,21 +204,19 @@ impl Catalog {
 }
 
 fn parse(data: &[u8]) -> Result<Catalog, MapError> {
-    let (build, header, lengths, shift) = match data.get(..FILE_HEADER) {
-        Some(file_header) => match &file_header[..6] {
-            b"CTM\x01\x00\x00" => (Build::OnlineTuner, LEGACY_RECORD_HEADER, &CTM1_LENGTHS, 4),
-            b"CTM\x03\x01\x00" => (Build::Ctp0738, LEGACY_RECORD_HEADER, &CTM3_LENGTHS, 0),
-            b"CTM\x04\x00\x00" => (Build::Ctp0923, 0x4C, &CTM4_LENGTHS, 0),
-            _ => return Err(MapError::UnsupportedFormat),
-        },
-        None => return Err(MapError::UnsupportedFormat),
+    let header = data.get(..FILE_HEADER).ok_or(MapError::UnsupportedFormat)?;
+    let (format, lengths, shift) = match &header[..6] {
+        b"CTM\x01\x00\x00" => (Format::Ctm01, &CTM1_LENGTHS, 4),
+        b"CTM\x03\x01\x00" => (Format::Ctm03, &CTM3_LENGTHS, 0),
+        _ => return Err(MapError::UnsupportedFormat),
     };
-    let records = read_records(data, header, lengths)?;
+    // CTM 01 and unrecognized markers retain the legacy RPM calculation.
+    let build = Build::from_header(header).unwrap_or(Build::Ctp0738);
+    let records = read_records(data, RECORD_HEADER, lengths)?;
     if records.is_empty() {
         return Err(MapError::Empty);
     }
-    let legacy = build != Build::Ctp0923;
-    let address_mask = if build == Build::Ctp0738 {
+    let address_mask = if format == Format::Ctm03 {
         ctm3_address_mask(&records)?
     } else {
         0
@@ -295,17 +243,12 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
             Kind::Scalar,
             Kind::Bitfield,
         ][kind_index];
-        let name = if legacy {
-            field(&record[..0x41]).ok_or_else(error)?
-        } else {
-            String::new()
-        };
+        let name = field(&record[..0x41]).ok_or_else(error)?;
         if kind == Kind::Folder {
             tree.push((depth, name));
         } else {
             let id: [u8; 4] = body[..4].try_into().expect("record id");
-            let address =
-                (legacy || kind == Kind::Bitfield).then(|| address_at(body, 4) ^ address_mask);
+            let address = Some(address_at(body, 4) ^ address_mask);
             let mut entry = Entry {
                 path: tree
                     .iter()
@@ -324,10 +267,8 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 build,
                 axes: Vec::new(),
                 axis_labels: Vec::new(),
-                layout: value_layout(kind, body, build, shift),
-                conversion: legacy
-                    .then(|| value_conversion(kind, body, shift))
-                    .flatten(),
+                layout: value_layout(kind, body, shift),
+                conversion: value_conversion(kind, body, shift),
             };
             let name_field =
                 |first, last| field(&body[first - shift..last - shift]).ok_or_else(error);
@@ -338,41 +279,23 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 axis_label(&body[position - shift..position + 0x21 - shift]).ok_or_else(error)
             };
             match kind {
-                Kind::Curve if legacy => {
+                Kind::Curve => {
                     entry.shape = vec![count(0x152)];
                     entry.axes = vec![limits(0x156)];
                     entry.axis_labels = vec![axis(0x10)?];
                     entry.units = name_field(0x31, 0x52)?;
                     entry.tags = vec![tag(0x52)?];
                 }
-                Kind::Curve => {
-                    entry.shape = vec![word(body, 0x1E)];
-                    entry.axes = vec![limits(0x22)];
-                    entry.axis_labels = vec![axis_label(&body[0x4D..0x6D]).ok_or_else(error)?];
-                    entry.units = name_field(0x6D, 0x8D)?;
-                    entry.tags = vec![tag(0x8D)?];
-                }
-                Kind::Table if legacy => {
+                Kind::Table => {
                     entry.shape = vec![count(0x273), usize::from(body[0x277 - shift])];
                     entry.axes = vec![limits(0x278), limits(0x29A)];
                     entry.axis_labels = vec![axis(0x10)?, axis(0x52)?];
                     entry.units = name_field(0x31, 0x52)?;
                     entry.tags = vec![tag(0x73)?, tag(0x173)?];
                 }
-                Kind::Table => {
-                    entry.shape = vec![usize::from(body[0x1E]), usize::from(body[0x20])];
-                    entry.axes = vec![limits(0x25), limits(0x45)];
-                    entry.axis_labels = [0x60, 0xA0]
-                        .into_iter()
-                        .map(|start| axis_label(&body[start..start + 0x20]).ok_or_else(error))
-                        .collect::<Result<_, _>>()?;
-                    entry.units = name_field(0x80, 0xA0)?;
-                    entry.tags = vec![tag(0xC0)?, tag(0x1C0)?];
-                }
-                Kind::Scalar if legacy => entry.units = name_field(0x10, 0x21)?,
-                Kind::Scalar => entry.units = name_field(0x38, 0x48)?,
+                Kind::Scalar => entry.units = name_field(0x10, 0x21)?,
                 Kind::Bitfield => {
-                    let width = if legacy { 0x41 } else { 0x40 };
+                    let width = 0x41;
                     entry.flags =
                         bitfield(body, 0x2C - shift, width, entry.address).ok_or_else(error)?;
                 }
@@ -384,7 +307,11 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
     if entries.is_empty() {
         return Err(MapError::Empty);
     }
-    Ok(Catalog { entries, build })
+    Ok(Catalog {
+        entries,
+        format: Some(format),
+        build,
+    })
 }
 
 struct Record<'a> {
@@ -452,14 +379,13 @@ fn passport_mask(body: &[u8]) -> Option<u32> {
     // CTP transforms only the first of the eight address fields in this record.
     // The following fields identify the standard sequence of passport tokens.
     let following = [-101_i32, -102, -103, -104, -105, -1, -1];
-    (body.starts_with(&PASSPORT_ID)
-        && body[PASSPORT_ADDRESS_OFFSET + 4..PASSPORT_ADDRESS_OFFSET + 32]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(following)
-            .all(|(stored, token)| *stored == token.to_le_bytes()))
-    .then(|| address_at(body, PASSPORT_ADDRESS_OFFSET) ^ PASSPORT_ADDRESS as u32)
+    body[PASSPORT_ADDRESS_OFFSET + 4..PASSPORT_ADDRESS_OFFSET + 32]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(following)
+        .all(|(stored, token)| *stored == token.to_le_bytes())
+        .then(|| address_at(body, PASSPORT_ADDRESS_OFFSET) ^ PASSPORT_ADDRESS as u32)
 }
 
 fn map_note_mask(body: &[u8]) -> Option<u32> {
@@ -484,21 +410,18 @@ fn axis_limits(body: &[u8], offset: usize) -> Option<[f64; 2]> {
     (start.is_finite() && end.is_finite() && start < end).then_some([start, end])
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ValueLayout {
     storage: Storage,
     mask: u16,
     column_major: bool,
 }
 
-fn value_layout(kind: Kind, body: &[u8], build: Build, shift: usize) -> Option<ValueLayout> {
-    let (representation, mask, column_major) = match (build, kind) {
-        (Build::Ctp0923, Kind::Scalar) => (0x1E, 0, false),
-        (Build::Ctp0923, Kind::Curve) => (0x20, word(body, 0x4A), false),
-        (Build::Ctp0923, Kind::Table) => (0x21, word(body, 0x5D), body[0x24] != 0),
-        (_, Kind::Scalar) => (0x31 - shift, 0, false),
-        (_, Kind::Curve) => (0x178 - shift, word(body, 0x154 - shift), false),
-        (_, Kind::Table) => (
+fn value_layout(kind: Kind, body: &[u8], shift: usize) -> Option<ValueLayout> {
+    let (representation, mask, column_major) = match kind {
+        Kind::Scalar => (0x31 - shift, 0, false),
+        Kind::Curve => (0x178 - shift, word(body, 0x154 - shift), false),
+        Kind::Table => (
             0x2AB - shift,
             word(body, 0x275 - shift),
             body[0x2AF - shift] != 0,
@@ -522,7 +445,7 @@ fn value_layout(kind: Kind, body: &[u8], build: Build, shift: usize) -> Option<V
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ValueConversion {
     scale: f64,
     offset: f64,

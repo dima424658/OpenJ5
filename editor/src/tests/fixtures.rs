@@ -11,7 +11,7 @@ pub(crate) const AIR_CHARGE: [u8; 4] = [0x4E, 0x7F, 0x9E, 0x27];
 
 pub(crate) fn reference(software: &str) -> Catalog {
     let bytes = match software {
-        "J5V05L19" => include_bytes!("../../../bins/J5V05L19_738.j5").as_slice(),
+        "J5V05L19" => include_bytes!("../../../bins/J5V05L19_0738.j5").as_slice(),
         "J5V13I02" => include_bytes!("../../../bins/J5V13I02_0738.j5").as_slice(),
         _ => panic!("missing test map for {software:?}"),
     };

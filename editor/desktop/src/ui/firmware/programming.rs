@@ -279,7 +279,7 @@ impl Setup {
         let flash_input = || {
             if self.current {
                 Ok(Source::Current(
-                    image.ok_or("Сначала откройте BIN.")?.to_bin(),
+                    image.ok_or("Сначала откройте BIN.")?.to_flash_bytes(),
                 ))
             } else {
                 input().map(Source::File)

@@ -30,7 +30,9 @@ fn changed(before: &[u8], after: &[u8]) -> Vec<usize> {
 }
 
 fn calibration_changes(before: &[u8], after: &[u8]) -> Vec<usize> {
-    changed(before, after)
+    let mut baseline = before.to_vec();
+    passport::synchronize(&mut baseline);
+    changed(&baseline, after)
         .into_iter()
         .filter(|offset| !matches!(offset, 0xFFFA..=0xFFFB | 0xFFFE..=0xFFFF))
         .collect()
@@ -95,9 +97,6 @@ fn three_dimensional_table_round_trips_signed_ctp_sample() {
     let parameter = IGNITION;
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
     let index = 17;
-    assert_eq!(image.rpm(1), Some(720));
-    assert_eq!(image.rpm(15), Some(7500));
-    assert_eq!(image.load_axis(1), Some(72));
     assert_eq!(
         calibration(&image, parameter).value(&image, index).unwrap(),
         21.0
@@ -162,7 +161,7 @@ fn invalid_numeric_edits_leave_image_untouched() {
         );
     }
     assert!(!image.can_undo());
-    assert_eq!(image.to_bin(), SAMPLE);
+    assert_eq!(image.bytes(), SAMPLE);
 }
 
 #[test]
@@ -179,7 +178,7 @@ fn edits_and_saves_a_calibration_with_a_new_software_identifier() {
     assert_eq!(image.bytes(), bytes);
     assert!(image.redo());
     let saved = Image::new(readback(&mut image)).unwrap();
-    assert_eq!(saved.software_id(), "J5REVIEW");
+    assert_eq!(saved.software_id(), "J5V05L19");
     assert_eq!(fan.value(&saved, 0), Some(42.0));
 }
 
@@ -201,14 +200,17 @@ fn disable_and_restore_stock_are_inverse() {
     assert_eq!(image.rom_mode(), RomMode::CtpDisabled);
     assert_eq!(&image.bytes()[0x6000..0xA000], &SAMPLE[0x6000..0xA000]);
     assert!(image.undo());
-    assert_eq!(image.to_bin(), SAMPLE);
+    assert_eq!(image.bytes(), SAMPLE);
     assert!(image.redo());
     assert_eq!(image.rom_mode(), RomMode::CtpDisabled);
     let saved = readback(&mut image);
     assert_eq!(Image::new(saved).unwrap().rom_mode(), RomMode::CtpDisabled);
     image.set_rom_control(true).unwrap();
     assert_eq!(image.rom_mode(), RomMode::Stock);
-    assert_eq!(readback(&mut image), SAMPLE);
+    assert_eq!(
+        readback(&mut image),
+        Image::new(SAMPLE.to_vec()).unwrap().to_bin()
+    );
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn restoration_preserves_user_calibrations_and_vendor_metadata() {
 }
 
 #[test]
-fn protection_rejects_partial_unknown_and_unsupported_code() {
+fn ctp_can_disable_partial_patterns_without_guessing_restoration() {
     let mut partial = SAMPLE.to_vec();
     partial[0x2530] = 0;
     partial[0x2531] = 0;
@@ -244,8 +246,14 @@ fn protection_rejects_partial_unknown_and_unsupported_code() {
     ] {
         let mut image = Image::new(bin.clone()).unwrap();
         assert_eq!(image.rom_mode(), mode);
-        assert!(image.set_rom_control(false).is_err());
         assert!(image.set_rom_control(true).is_err());
+        if mode == RomMode::Unknown {
+            image.set_rom_control(false).unwrap();
+            assert_eq!(&image.bytes()[0x4d16..0x4d18], &[0x54, 0x7f]);
+            assert!(image.undo());
+        } else {
+            assert!(image.set_rom_control(false).is_err());
+        }
         assert!(!image.can_undo());
         assert_eq!(image.data, bin);
     }
@@ -296,8 +304,8 @@ fn saving_preserves_regional_checksum_words_and_reports_stale_values() {
     assert!(!image.checksums()[2].valid());
     let saved = readback(&mut image);
     assert!(calibration_changes(&edited, &saved).is_empty());
-    assert_eq!(saved, edited);
-    assert_eq!(image.checksums()[2].calculated, 0xD3B1);
+    assert_eq!(word(&saved, 0x5A23), word(&edited, 0x5A23));
+    assert_eq!(image.checksums()[2].calculated, 0xD3AD);
 }
 
 #[test]
@@ -322,7 +330,7 @@ fn saving_failed_copy_preserves_destination_and_edit_history() {
 #[test]
 fn validates_bin_format_independently_of_regional_checksum_routines() {
     assert!(Image::new(vec![0; IMAGE_SIZE - 1]).is_err());
-    assert!(Image::new(vec![0; IMAGE_SIZE]).is_err());
+    assert!(Image::new(vec![0; IMAGE_SIZE]).is_ok());
     let mut incompatible = SAMPLE.to_vec();
     incompatible[0x5317] = 0;
     assert_eq!(Image::new(incompatible).unwrap().checksums().len(), 3);
@@ -340,7 +348,7 @@ fn curve_batch_quantizes_and_undoes_as_one_edit() {
     assert_eq!(changed(image.saved_bytes(), image.bytes()).len(), 39);
     assert!(image.undo());
     assert!(!image.can_undo());
-    assert_eq!(image.to_bin(), SAMPLE);
+    assert_eq!(image.bytes(), SAMPLE);
     assert!(image.redo());
     assert_eq!(readback(&mut image)[0x6F56], 168);
 }
@@ -366,7 +374,7 @@ fn surface_batch_quantizes_and_clamps_all_nodes_atomically() {
     assert!(image.undo());
     assert_eq!(image.to_bin()[0x6AC8..0x6BC8], [0xCD; 256]);
     assert!(image.undo());
-    assert_eq!(image.to_bin(), SAMPLE);
+    assert_eq!(image.bytes(), SAMPLE);
 }
 
 #[test]
@@ -378,8 +386,6 @@ fn out_of_bounds_reads_and_table_coordinates_are_rejected() {
         calibration(&image, IGNITION).value(&image, usize::MAX),
         None
     );
-    assert_eq!(image.rpm(16), None);
-    assert_eq!(image.load_axis(usize::MAX), None);
     let catalog = reference(image.software_id());
     let idle = &catalog.entries()[catalog.find(IDLE).unwrap()];
     for (index, expected) in [
@@ -557,9 +563,7 @@ fn checkbox_changes_one_bit_preserves_other_bits_and_survives_save() {
         assert_eq!(reopened.flag(0x6051, 1), Some(!previous_value));
     }
     let mut i02 = Image::new(I02.to_vec()).unwrap();
-    assert!(i02.set_flag(0x4FB0, 1, true).is_err());
     assert!(i02.set_flag(0x6051, 8, true).is_err());
-    assert!(i02.set_flag(0x6020, 1, true).is_err());
     assert!(!i02.has_changes());
 }
 
@@ -568,7 +572,7 @@ fn single_edits_round_and_clamp_to_the_representable_values() {
     let mut image = Image::new(SAMPLE.to_vec()).unwrap();
     for (parameter, index, input, expected) in [
         (IGNITION, 0, 21.26, 21.5),
-        (IGNITION, 0, -25.25, -25.5),
+        (IGNITION, 0, -25.25, -25.0),
         (IGNITION, 0, f64::MAX, 63.5),
         (IGNITION, 0, -f64::MAX, -64.0),
         (FAN_OFF, 0, 216.0, 215.0),
@@ -583,4 +587,78 @@ fn single_edits_round_and_clamp_to_the_representable_values() {
             Some(expected)
         );
     }
+}
+
+#[test]
+fn identity_bytes_do_not_gate_open_or_edits_and_kwp_wins_on_save() {
+    let mut bytes = SAMPLE.to_vec();
+    bytes[0x600a..0x600e].copy_from_slice(b"ABCD");
+    bytes[0x6020..0x6028].copy_from_slice(b"XY !\xff\0#?");
+    let mut image = Image::new(bytes.clone()).unwrap();
+    assert_eq!(image.software_id(), "—");
+    let map = reference("J5V05L19");
+    let mut entry = map.entries()[map.find(FAN_ON).unwrap()].clone();
+    for (address, raw) in [(0x600a, b'Z'), (0x6020, b'Q')] {
+        entry.address = Some(address);
+        let cal = entry.numeric(&image).unwrap();
+        cal.set(&mut image, 0, f64::from(raw) - 40.).unwrap();
+        assert_eq!(image.bytes()[address as usize], raw);
+        assert!(cal.writable(&image));
+    }
+    let saved = readback(&mut image);
+    // Complete L19 output observed in both CTP builds with protections retained.
+    let mut expected = SAMPLE.to_vec();
+    expected[0x600a..0x600e].copy_from_slice(b"ZBCD");
+    expected[0x6030..0x603a].copy_from_slice(b"08-05-2003");
+    expected[0xfffa..0xfffc].copy_from_slice(&(!0x7643u16).to_le_bytes());
+    expected[0xfffe..].copy_from_slice(&0x7643u16.to_le_bytes());
+    assert_eq!(changed(&expected, &saved), vec![]);
+
+    bytes[0xc921] = 0; // No 0x9A reply: retain the header, even non-text bytes.
+    let mut image = Image::new(bytes.clone()).unwrap();
+    image.set_flag(0x6020, 7, true).unwrap();
+    let saved = readback(&mut image);
+    assert_eq!(&saved[0x6020..0x6028], b"\xd8Y !\xff\0#?");
+    bytes[0xc921] = 0x8a;
+    let id = b"XY\xff #\0. ";
+    bytes[0xc926..0xc92e].copy_from_slice(id);
+    let saved = Image::new(bytes).unwrap().to_bin();
+    assert_eq!(&saved[0x6020..0x6028], id);
+    assert_eq!(&saved[0xc7bf..0xc7c7], id);
+    assert_eq!(saved[0xc92e], sum(&saved[0xc921..0xc92e]) as u8);
+}
+
+#[test]
+fn regional_checksum_reference_follows_the_code_operands() {
+    let mut bytes = SAMPLE.to_vec();
+    bytes.copy_within(0x5a23..0x5a25, 0xf000);
+    bytes[0x5318..0x531a].copy_from_slice(&0xf000u16.to_be_bytes());
+    bytes[0x531e..0x5320].copy_from_slice(&0xf001u16.to_be_bytes());
+    let image = Image::new(bytes).unwrap();
+    let check = image
+        .checksums()
+        .iter()
+        .find(|c| c.kind == ChecksumKind::Calibration6000)
+        .unwrap();
+    assert_eq!(check.address, 0xf000);
+    assert!(check.valid());
+}
+
+#[test]
+fn ctp_disables_first_and_last_independent_sites_within_search_limits() {
+    let mut bytes = vec![0; IMAGE_SIZE];
+    for start in [0x100, 0x200, 0x300, 0x5fbe] {
+        bytes[start..start + 4].copy_from_slice(&[0x90, 0x60, 0x51, 0xe4]);
+        bytes[start + 8..start + 10].copy_from_slice(&[0x44, 2]);
+    }
+    bytes[0x400..0x404].copy_from_slice(&[0x90, 0x60, 0xda, 0xe4]);
+    bytes[0x410..0x412].copy_from_slice(&[0x44, 0x80]);
+    let mut image = Image::new(bytes.clone()).unwrap();
+    image.set_rom_control(false).unwrap();
+    assert_eq!(
+        changed(&bytes, image.bytes()),
+        [0x108, 0x109, 0x308, 0x309, 0x410, 0x411]
+    );
+    assert!(image.undo());
+    assert_eq!(image.bytes(), bytes);
 }

@@ -23,8 +23,6 @@ const FLASH_COMPLEMENT: usize = 0xFFFA;
 pub enum FirmwareError {
     #[error("Ожидался BIN размером 65 536 байт. Получено {actual} байт.")]
     InvalidSize { actual: usize },
-    #[error("Ожидался образ Январь 5.1 с идентификатором ПО.")]
-    UnsupportedImage,
     #[error("Ячейка {index} находится за пределами калибровки из {count} значений.")]
     InvalidIndex { index: usize, count: usize },
     #[error("Эта калибровка доступна для чтения.")]
@@ -77,6 +75,7 @@ pub enum ChecksumKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checksum {
+    pub address: usize,
     pub kind: ChecksumKind,
     pub stored: u16,
     pub calculated: u16,
@@ -101,6 +100,7 @@ struct ByteEdit {
 }
 
 pub struct Image {
+    map_signature: u32,
     rom_layout: Option<rom::Layout>,
     passport_layout: passport::PassportLayout,
     data: Vec<u8>,
@@ -116,16 +116,8 @@ impl Image {
         if data.len() != IMAGE_SIZE {
             return Err(FirmwareError::InvalidSize { actual: data.len() });
         }
-        let id = &data[0x6020..0x6028];
-        if &data[0x600A..0x600E] != b"J5.1"
-            || !id.starts_with(b"J5")
-            || !id
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-        {
-            return Err(FirmwareError::UnsupportedImage);
-        }
         Ok(Self {
+            map_signature: crate::lin::j5_signature(&data).expect("64 KiB image"),
             rom_layout: rom::Layout::locate(&data),
             passport_layout: passport::PassportLayout::detect(&data),
             checksums: checksums(&data),
@@ -138,7 +130,7 @@ impl Image {
     }
 
     pub fn software_id(&self) -> &str {
-        std::str::from_utf8(&self.data[0x6020..0x6028]).expect("validated firmware identifier")
+        std::str::from_utf8(&self.data[0x6020..0x6028]).unwrap_or("—")
     }
 
     /// Bytes of the working image. Use [Self::to_bin] to export an image with updated checksums.
@@ -155,17 +147,21 @@ impl Image {
         self.revision
     }
 
-    /// Reads the decoded value, returning `None` for a node outside the calibration.
+    /// Every u16 address is in the 64 KiB image. Only bits 0 through 7 are valid.
     pub fn flag(&self, address: u16, bit: u8) -> Option<bool> {
-        flag_mask(address, bit).map(|mask| self.data[usize::from(address)] & mask != 0)
+        1u8.checked_shl(u32::from(bit))
+            .map(|mask| self.data[usize::from(address)] & mask != 0)
     }
 
     pub fn saved_flag(&self, address: u16, bit: u8) -> Option<bool> {
-        flag_mask(address, bit).map(|mask| self.saved[usize::from(address)] & mask != 0)
+        1u8.checked_shl(u32::from(bit))
+            .map(|mask| self.saved[usize::from(address)] & mask != 0)
     }
 
     pub fn set_flag(&mut self, address: u16, bit: u8, checked: bool) -> Result<(), FirmwareError> {
-        let mask = flag_mask(address, bit).ok_or(FirmwareError::InvalidFlag)?;
+        let mask = 1u8
+            .checked_shl(u32::from(bit))
+            .ok_or(FirmwareError::InvalidFlag)?;
         let address = usize::from(address);
         let before = self.data[address];
         let after = if checked {
@@ -177,22 +173,6 @@ impl Image {
         append_edits(&mut edits, &self.data, address, &[after]);
         self.commit_byte_edits(edits);
         Ok(())
-    }
-
-    pub fn rpm(&self, index: usize) -> Option<u16> {
-        (index < 16).then(|| word(&self.data, 0x623C + index * 2))
-    }
-
-    pub fn load_axis(&self, index: usize) -> Option<u32> {
-        if index >= 16 {
-            return None;
-        }
-        let factor = f64::from(self.data[0x6066]);
-        if factor == 0.0 {
-            return None;
-        }
-        let step = (256.0 / (6.0 * factor / 8.0) * 16.0).round() as u32;
-        Some(u32::from(word(&self.data, 0x6064)) / 6 + step * index as u32)
     }
 
     pub fn rom_mode(&self) -> RomMode {
@@ -213,28 +193,34 @@ impl Image {
         }
     }
 
+    pub fn can_disable_rom_control(&self) -> bool {
+        !rom::ctp_edits(&self.data).is_empty()
+    }
+
     pub fn set_rom_control(&mut self, enabled: bool) -> Result<(), FirmwareError> {
-        let before = self.rom_mode();
-        let after = match (before, enabled) {
-            (RomMode::Unknown | RomMode::Unsupported, _) => {
+        let mode = self.rom_mode();
+        if !enabled {
+            let edits = rom::ctp_edits(&self.data);
+            if edits.is_empty() && !matches!(mode, RomMode::CtpDisabled | RomMode::VendorDisabled) {
                 return Err(FirmwareError::UnknownRomControl);
             }
-            (RomMode::Stock, false) => RomMode::CtpDisabled,
-            (_, true) => RomMode::Stock,
-            (_, false) => before,
-        };
-        let mut edits = Vec::new();
-        if before != after {
-            let layout = self.rom_layout.expect("recognized ROM layout");
-            for (address, bytes) in layout
-                .offsets()
-                .into_iter()
-                .zip(after.bytes().expect("known ROM mode"))
-            {
-                append_edits(&mut edits, &self.data, address, &bytes);
-            }
             self.commit_byte_edits(edits);
+            return Ok(());
         }
+        // Restoration is an OpenJ5 feature. Only restore known original instructions.
+        let layout = self.rom_layout.ok_or(FirmwareError::UnknownRomControl)?;
+        if mode == RomMode::Unknown {
+            return Err(FirmwareError::UnknownRomControl);
+        }
+        let mut edits = Vec::new();
+        for (address, bytes) in layout
+            .offsets()
+            .into_iter()
+            .zip(RomMode::Stock.bytes().expect("stock instructions"))
+        {
+            append_edits(&mut edits, &self.data, address, &bytes);
+        }
+        self.commit_byte_edits(edits);
         Ok(())
     }
 
@@ -299,9 +285,19 @@ impl Image {
         Ok(())
     }
 
-    /// Exports the current image with recalculated Flash checksums.
+    /// Synchronizes the passport and recalculates Flash checksums as on CTP file save.
     pub fn to_bin(&self) -> Vec<u8> {
         let mut output = self.data.clone();
+        passport::synchronize(&mut output);
+        Self::with_flash_checksum(output)
+    }
+
+    /// Keep the working passport intact for the hardware programmer.
+    pub fn to_flash_bytes(&self) -> Vec<u8> {
+        Self::with_flash_checksum(self.data.clone())
+    }
+
+    fn with_flash_checksum(mut output: Vec<u8>) -> Vec<u8> {
         update_flash_checksum(
             output
                 .as_mut_slice()
@@ -310,15 +306,6 @@ impl Image {
         );
         output
     }
-}
-
-fn flag_mask(address: u16, bit: u8) -> Option<u8> {
-    let start = usize::from(address);
-    (calibration_range(start, start + 1) && bit < 8).then(|| 1 << bit)
-}
-
-fn calibration_range(start: usize, end: usize) -> bool {
-    start >= 0x5F00 && end <= 0xA000 && !(start < 0x6050 && end > 0x600A)
 }
 
 fn append_edits(edits: &mut Vec<ByteEdit>, bytes: &[u8], start: usize, payload: &[u8]) {
@@ -364,49 +351,90 @@ pub fn update_flash_checksum(bytes: &mut [u8; IMAGE_SIZE]) {
     put_word(bytes, FLASH_SUM, total);
 }
 
-fn checksums(bytes: &[u8]) -> Vec<Checksum> {
-    let code = &bytes[..0x5F00];
-    let mut kinds = vec![ChecksumKind::Flash, ChecksumKind::FlashComplement];
-    for (kind, signature) in [
-        (
-            ChecksumKind::Calibration6000,
-            b"\x90\x5A\x23\xE4\x93\xFA\x90\x5A\x24\xE4\x93\xFB".as_slice(),
-        ),
-        (
-            ChecksumKind::Calibration8000,
-            b"\x90\xB6\xFD\xE4\x93\xFA\x90\xB6\xFE\xE4\x93\xFB".as_slice(),
-        ),
-    ] {
-        if code
-            .windows(signature.len())
-            .any(|window| window == signature)
-        {
-            kinds.push(kind);
+// Diagnostics only. The two MOV DPTR operands after the end-of-region
+// comparison identify the reference word; its location varies by firmware.
+fn regional_checksums(code: &[u8]) -> impl Iterator<Item = (ChecksumKind, usize)> + '_ {
+    code.windows(12).enumerate().filter_map(|(i, test)| {
+        let [
+            0xEB,
+            0x64,
+            end,
+            0xF5,
+            0xF0,
+            0xEA,
+            0x64,
+            0,
+            0x45,
+            0xF0,
+            0x70,
+            skip,
+        ] = *test
+        else {
+            return None;
+        };
+        let kind = match end {
+            0x80 => ChecksumKind::Calibration6000,
+            0xA0 => ChecksumKind::Calibration8000,
+            _ => return None,
+        };
+        if skip >= 128 {
+            return None;
         }
-    }
+        let branch = code.get(i + 12..i + 12 + usize::from(skip))?;
+        branch.windows(12).find_map(|load| {
+            let [
+                0x90,
+                hi,
+                lo,
+                0xE4,
+                0x93,
+                0xFA,
+                0x90,
+                hi2,
+                lo2,
+                0xE4,
+                0x93,
+                0xFB,
+            ] = *load
+            else {
+                return None;
+            };
+            let address = u16::from_be_bytes([hi, lo]);
+            (address.checked_add(1) == Some(u16::from_be_bytes([hi2, lo2])))
+                .then_some((kind, usize::from(address)))
+        })
+    })
+}
+
+fn checksums(bytes: &[u8]) -> Vec<Checksum> {
     let flash = flash_sum(bytes);
-    kinds
-        .into_iter()
-        .map(|kind| checksum(kind, bytes, flash))
-        .collect()
+    [
+        (ChecksumKind::Flash, FLASH_SUM),
+        (ChecksumKind::FlashComplement, FLASH_COMPLEMENT),
+    ]
+    .into_iter()
+    .chain(regional_checksums(bytes))
+    .map(|(kind, address)| checksum(kind, address, bytes, flash))
+    .collect()
 }
 
 fn refresh_checksums(checksums: &mut [Checksum], bytes: &[u8]) {
     let flash = flash_sum(bytes);
     for value in checksums {
-        *value = checksum(value.kind, bytes, flash);
+        *value = checksum(value.kind, value.address, bytes, flash);
     }
 }
 
-fn checksum(kind: ChecksumKind, bytes: &[u8], flash: u16) -> Checksum {
-    let (address, calculated) = match kind {
-        ChecksumKind::Flash => (FLASH_SUM, flash),
-        ChecksumKind::FlashComplement => (FLASH_COMPLEMENT, !flash),
-        ChecksumKind::Calibration6000 => (0x5A23, sum(&bytes[0x6000..0x8000])),
-        ChecksumKind::Calibration8000 => (0xB6FD, sum(&bytes[0x8000..0xA000])),
+fn checksum(kind: ChecksumKind, address: usize, bytes: &[u8], flash: u16) -> Checksum {
+    let calculated = match kind {
+        ChecksumKind::Flash => flash,
+        ChecksumKind::FlashComplement => !flash,
+        ChecksumKind::Calibration6000 => sum(&bytes[0x6000..0x8000]),
+        ChecksumKind::Calibration8000 => sum(&bytes[0x8000..0xA000]),
     };
     Checksum {
         kind,
+        address,
         stored: word(bytes, address),
         calculated,
     }

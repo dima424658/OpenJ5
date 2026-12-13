@@ -7,8 +7,8 @@ pub(super) const FAN_ON: [u8; 4] = [0x03, 0xD9, 0xCA, 0x09];
 
 pub(super) const SAMPLE: &[u8] = include_bytes!("../../../../../bins/J5v05l19.bin");
 
-pub(super) const SAMPLE_MAP_NAME: &str = "J5V05L19_738.j5";
-pub(super) const SAMPLE_MAP: &[u8] = include_bytes!("../../../../../bins/J5V05L19_738.j5");
+pub(super) const SAMPLE_MAP_NAME: &str = "J5V05L19_0738.j5";
+pub(super) const SAMPLE_MAP: &[u8] = include_bytes!("../../../../../bins/J5V05L19_0738.j5");
 
 pub(super) fn write_sample_map(directory: &std::path::Path) {
     std::fs::write(directory.join(SAMPLE_MAP_NAME), SAMPLE_MAP).unwrap();
@@ -180,11 +180,8 @@ fn table_clipboard_copies_a_rectangle_and_pastes_from_its_top_left() {
             .collect::<Vec<_>>()
     };
     let cell_at = |value: &str, row: usize| {
-        let row_label = editor
-            .image
-            .as_ref()
-            .unwrap()
-            .load_axis(row)
+        let row_label = editor.catalog.entries()[editor.catalog.find(IGNITION).unwrap()]
+            .axis_value(editor.image.as_ref().unwrap(), 1, row)
             .unwrap()
             .to_string();
         let row_y = text_positions(&row_label)[0].y;
@@ -355,7 +352,7 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
 
     let output = frame(&mut editor, &ctx, Vec::new());
     let status = text_position(&output, "Суммы сходятся").unwrap();
-    for label in ["BIN · opened.bin", "Карта · J5V05L19_738.j5", "CTM 03"] {
+    for label in ["BIN · opened.bin", "Карта · J5V05L19_0738.j5", "CTM 03"] {
         let position = text_position(&output, label).unwrap();
         assert!(position.y > 850.0);
     }

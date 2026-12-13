@@ -51,12 +51,20 @@ impl WriteImage {
             "J5V05L19" => {
                 image.bytes().starts_with(b"\x02\x20\x4D\x02\x07\x8C")
                     && &image.bytes()[0x3F95..0x3F98] == b"\x90\x6A\xC8"
+                    && image
+                        .checksums()
+                        .iter()
+                        .any(|c| c.kind == ChecksumKind::Calibration6000 && c.address == 0x5A23)
+                    && image
+                        .checksums()
+                        .iter()
+                        .any(|c| c.kind == ChecksumKind::Calibration8000 && c.address == 0xB6FD)
                     && &image.bytes()[0x5317..0x531C] == b"\x90\x5A\x23\xE4\x93"
                     && &image.bytes()[0x5398..0x539D] == b"\x90\xB6\xFD\xE4\x93"
             }
             _ => false,
         };
-        if !supported {
+        if !supported || &image.bytes()[0x600A..0x600E] != b"J5.1" {
             return Err(FlashImageError::UnsupportedImage(
                 image.software_id().to_owned(),
             ));
