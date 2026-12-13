@@ -32,6 +32,7 @@ impl Editor {
         self.source = Some(path.clone());
         self.destination = None;
         self.reference_0738 = None;
+        self.links_dialog = None;
         let links = self.links_path.clone();
         let bin_dir = parent_dir(&path);
         let package_dir = bin_dir
@@ -55,7 +56,11 @@ impl Editor {
             });
         let mut link_error = None;
         let mut database = None;
-        for link_path in links.iter().cloned().chain(adjacent_links.clone()) {
+        for link_path in links
+            .iter()
+            .cloned()
+            .chain(adjacent_links.clone().filter(|_| links.is_none()))
+        {
             match read_links(&link_path) {
                 Ok(links) => {
                     database.get_or_insert_with(|| link_path.clone());
@@ -77,26 +82,12 @@ impl Editor {
         }
 
         self.set_catalog(Catalog::empty(), "Карта не загружена".into());
-        let software = self.image.as_ref().expect("opened BIN").software_id();
-        let map = adjacent_reference(&self.directories.maps, software)
-            .or_else(|| adjacent_reference(bin_dir, software));
-        let automatic = match map {
-            Some(map) => match self.open_map(&map) {
-                Ok(()) => true,
-                Err(error) => {
-                    link_error.get_or_insert(error);
-                    false
-                }
-            },
-            None => false,
-        };
         self.view = super::super::View::Passport;
         self.notice = Some(format!("Открыт {}", self.file_name()));
-        if (database.is_some() || !automatic || link_error.is_some())
-            && let Some(signature) = self
-                .image
-                .as_ref()
-                .and_then(|image| j5_signature(image.bytes()))
+        if let Some(signature) = self
+            .image
+            .as_ref()
+            .and_then(|image| j5_signature(image.bytes()))
         {
             let path = database
                 .or(links)
@@ -112,82 +103,66 @@ impl Editor {
         self.links_path = Some(path.clone());
         if self.image.is_none() {
             self.notice = Some(format!("Выбрана база {}", path.display()));
-        } else if !self.apply_links(&path, &links)? {
-            self.notice = Some(format!(
-                "{} · сигнатура текущего BIN отсутствует",
-                path.display()
-            ));
+        } else {
+            match self.apply_links(&path, &links) {
+                Ok(true) => self.links_dialog = None,
+                result => {
+                    self.set_catalog(Catalog::empty(), "Карта не загружена".into());
+                    if let Some(signature) = self
+                        .image
+                        .as_ref()
+                        .and_then(|image| j5_signature(image.bytes()))
+                    {
+                        self.links_dialog =
+                            Some(links::Dialog::pick(path, signature, result.err()));
+                    }
+                }
+            }
         }
         Ok(())
     }
 
-    fn apply_links(&mut self, link_path: &Path, links: &LinkFile) -> Result<bool, String> {
+    pub(super) fn apply_links(
+        &mut self,
+        link_path: &Path,
+        links: &LinkFile,
+    ) -> Result<bool, String> {
+        let Some((path, catalog)) = self.read_linked_map(link_path, links)? else {
+            return Ok(false);
+        };
+        self.show_linked_map(&path, catalog);
+        Ok(true)
+    }
+
+    pub(super) fn read_linked_map(
+        &self,
+        link_path: &Path,
+        links: &LinkFile,
+    ) -> Result<Option<(PathBuf, Catalog)>, String> {
         let Some(name) = self
             .image
             .as_ref()
             .and_then(|image| links.map_for(image.bytes()))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let path = resolve_map(&self.directories.maps, link_path, name)?;
-        self.load_map(&path, true)?;
-        Ok(true)
-    }
-
-    fn open_map(&mut self, path: &Path) -> Result<(), String> {
-        self.load_map(path, false)
-    }
-
-    pub(in crate::ui) fn load_map(&mut self, path: &Path, linked: bool) -> Result<(), String> {
-        let image = self.image.as_ref().ok_or("Сначала откройте BIN.")?;
-        let bytes = std::fs::read(path)
+        let bytes = std::fs::read(&path)
             .map_err(|error| format!("Не удалось прочитать карту {}. {error}", path.display()))?;
-        let parse = || Catalog::parse(&bytes).map_err(|error| error.to_string());
-        let mut catalog = parse()?;
-        if !linked
-            && !matches_software(
-                path,
-                image.software_id(),
-                catalog.build() == Build::OnlineTuner,
-            )
-        {
-            return Err(format!(
-                "Имя карты должно соответствовать идентификатору ПО {}.",
-                image.software_id()
-            ));
-        }
+        let catalog = Catalog::parse(&bytes).map_err(|error| error.to_string())?;
+        Ok(Some((path, catalog)))
+    }
 
+    pub(super) fn show_linked_map(&mut self, path: &Path, mut catalog: Catalog) {
         let mut incomplete = false;
         match catalog.build() {
             Build::OnlineTuner => {}
-            Build::Ctp0738 => self.reference_0738 = Some(parse()?),
+            Build::Ctp0738 => self.reference_0738 = Some(catalog.clone()),
             Build::Ctp0923 => {
-                let adjacent = if self.reference_0738.is_none() {
-                    let software = image.software_id();
-                    adjacent_reference(parent_dir(path), software)
-                        .or_else(|| {
-                            self.source
-                                .as_deref()
-                                .and_then(|bin| adjacent_reference(parent_dir(bin), software))
-                        })
-                        .and_then(|map| std::fs::read(map).ok())
-                        .and_then(|bytes| Catalog::parse(&bytes).ok())
-                } else {
-                    None
-                };
-                let reference = self.reference_0738.as_ref().or(adjacent.as_ref());
-                if let Some(reference) = reference {
-                    catalog = match catalog.with_reference(reference) {
-                        Ok(catalog) => catalog,
-                        Err(_) if linked => {
-                            incomplete = true;
-                            parse()?
-                        }
-                        Err(error) => return Err(error.to_string()),
-                    };
-                } else {
-                    incomplete = true;
-                }
+                incomplete = !self
+                    .reference_0738
+                    .as_ref()
+                    .is_some_and(|reference| catalog.fill_from_reference(reference).is_ok());
             }
         }
         let name = path
@@ -202,7 +177,6 @@ impl Editor {
         });
         self.set_catalog(catalog, name);
         self.directories.opened_map(path);
-        Ok(())
     }
 
     fn save_current(&mut self) -> Result<(), String> {
@@ -278,9 +252,13 @@ impl Editor {
                     context.request_repaint();
                 }
             }
-            FileAction::PickMap => {
-                if let Some(path) = links::pick_map(self.directories.map_picker_dir()) {
-                    self.open_map(&path)?;
+            FileAction::PickLinks => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_directory(self.directories.map_picker_dir())
+                    .add_filter("CTP LIN", &["lin"])
+                    .pick_file()
+                {
+                    self.open_links(path)?;
                 }
             }
             FileAction::EditDirectories => self.directories_dialog = true,
@@ -302,7 +280,9 @@ impl Editor {
                 self.links_dialog = Some(links::Dialog::edit(path, signature)?);
             }
             FileAction::Load(path) if is_lin(&path) => self.open_links(path)?,
-            FileAction::Load(path) if links::is_map(&path) => self.open_map(&path)?,
+            FileAction::Load(path) if links::is_map(&path) => {
+                return Err("Для загрузки карты откройте файл LIN с привязкой к BIN.".into());
+            }
             FileAction::Load(path) => self.open_bin(path)?,
             FileAction::Save => self.save_current()?,
             FileAction::SaveAs => self.save_as()?,
@@ -376,27 +356,6 @@ fn with_extension(mut path: PathBuf) -> PathBuf {
     path
 }
 
-fn matches_software(path: &Path, software: &str, tuner: bool) -> bool {
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return false;
-    };
-    let mut name = stem.bytes();
-    let matches_prefix = software
-        .bytes()
-        .filter(|&byte| byte != b'_')
-        .all(|expected| {
-            name.find(|&byte| byte != b'_')
-                .is_some_and(|byte| byte.eq_ignore_ascii_case(&expected))
-        });
-    let suffix = name.next();
-    let suffix = if tuner && matches!(suffix, Some(b'i' | b'I')) {
-        name.next()
-    } else {
-        suffix
-    };
-    matches_prefix && matches!(suffix, None | Some(b'_' | b' '))
-}
-
 fn is_lin(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("lin"))
@@ -414,26 +373,10 @@ pub(in crate::ui) fn parent_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn adjacent_reference(directory: &Path, software: &str) -> Option<PathBuf> {
-    std::fs::read_dir(directory)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| links::is_map(path) && matches_software(path, software, false))
-        .filter(|path| std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"CTM\x03\x01\x00")))
-        .min_by_key(|path| {
-            let exact = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(software));
-            (!exact, path.clone())
-        })
-}
-
 pub(in crate::ui) fn pick_bin(directory: PathBuf) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_directory(directory)
-        .add_filter("BIN", &["bin", "bak"])
+        .add_filter("BIN", &["bin", "bir", "bak"])
         .pick_file()
 }
 

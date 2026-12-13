@@ -179,33 +179,28 @@ impl MappedEditor {
         }
 
         let selection = if calibration.shape().len() == 1 {
-            let coordinates: Option<Vec<_>> = (0..columns)
-                .map(|index| entry.axis_value(image, 0, index))
-                .collect();
-            let physical = coordinates.filter(|axis| {
-                axis.iter().all(|value| value.is_finite())
-                    && axis.windows(2).all(|pair| pair[0] < pair[1])
-            });
-            let x_label = if physical.is_some() {
-                entry.axis_label(0).unwrap_or("Ось X")
-            } else {
-                "Номер узла"
-            };
-            let x_is_physical = physical.is_some();
-            let x = physical.unwrap_or_else(|| (1..=columns).map(|i| i as f64).collect());
-            let coordinates = x
-                .iter()
-                .map(|&coordinate| {
-                    let coordinate = format_table_value(coordinate);
-                    if !x_is_physical {
-                        format!("#{coordinate}")
-                    } else if x_label.starts_with("Температур") {
-                        format!("{coordinate} °C")
-                    } else {
-                        coordinate
+            let physical = entry.axis_values(image, 0);
+            if physical.is_none()
+                && let Some(tag) = entry.tags.first().filter(|tag| tag.starts_with('!'))
+            {
+                ui.label(format!("Координаты оси X по тегу {tag} недоступны."));
+            }
+            let axis_label = entry.axis_label(0).unwrap_or("Ось X");
+            let coordinates = (0..columns)
+                .map(|index| match physical.as_ref() {
+                    Some(axis) if axis_label.starts_with("Температур") => {
+                        format!("{} °C", format_table_value(axis[index]))
                     }
+                    Some(axis) => format_table_value(axis[index]),
+                    None => format!("#{}", index + 1),
                 })
                 .collect();
+            // The DLL can leave a zero in the last slot of a quantized RPM axis.
+            // Keep every physical coordinate in the point strip even when the plot uses node indices.
+            let (x, x_label) = match physical {
+                Some(axis) if axis.windows(2).all(|pair| pair[0] < pair[1]) => (axis, axis_label),
+                _ => ((1..=columns).map(|i| i as f64).collect(), "Номер узла"),
+            };
             let curve = Curve {
                 entry_offset: entry.offset,
                 x: &x,
@@ -232,12 +227,8 @@ impl MappedEditor {
             let captions = axis_captions();
             table::Grid {
                 entry_offset: entry.offset,
-                x: (0..columns)
-                    .map(|index| axis_coordinate(entry, image, 0, index))
-                    .collect(),
-                y: (0..rows)
-                    .map(|index| axis_coordinate(entry, image, 1, index))
-                    .collect(),
+                x: axis_coordinates(entry, image, 0, columns),
+                y: axis_coordinates(entry, image, 1, rows),
                 captions: captions.each_ref().map(|label| label.as_deref()),
                 values: &values,
                 unit,
@@ -256,6 +247,13 @@ impl MappedEditor {
             }
         }
         Ok(())
+    }
+}
+
+fn axis_coordinates(entry: &Entry, image: &Image, axis: usize, count: usize) -> Vec<String> {
+    match entry.axis_values(image, axis) {
+        Some(values) => values.into_iter().map(format_table_value).collect(),
+        None => (1..=count).map(|index| format!("#{index}")).collect(),
     }
 }
 

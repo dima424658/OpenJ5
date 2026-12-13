@@ -96,7 +96,7 @@ fn opening_bin_resolves_the_package_lin_from_above_the_bin_folder() {
 }
 
 #[test]
-fn opening_a_0923_map_uses_the_adjacent_0738_reference() {
+fn switching_link_files_can_use_the_previously_linked_0738_reference() {
     let directory = tempfile::tempdir().unwrap();
     let bin = directory.path().join("custom.bin");
     let maps = directory.path().join("maps");
@@ -113,7 +113,12 @@ fn opening_a_0923_map_uses_the_adjacent_0738_reference() {
     .unwrap();
 
     let mut editor = Editor::new(&egui::Context::default(), Some(bin), None);
-    editor.open_map(&map).unwrap();
+    let reference = maps.join("reference.lin");
+    std::fs::write(&reference, "[A8BFB945]\nMapFile=J5REVIEW_0738.j5\n").unwrap();
+    editor.open_links(reference).unwrap();
+    let lin = maps.join("current.lin");
+    std::fs::write(&lin, "[A8BFB945]\nMapFile=J5REVIEW_0923.j5\n").unwrap();
+    editor.open_links(lin).unwrap();
     assert_eq!(editor.catalog.build(), Build::Ctp0923);
     let image = editor.image.as_ref().unwrap();
     assert_eq!(
@@ -131,7 +136,10 @@ fn opening_a_0923_map_without_a_0738_reference_shows_available_entries() {
     std::fs::write(&map, MAP_0923).unwrap();
 
     let mut editor = Editor::new(&egui::Context::default(), Some(bin), None);
-    editor.open_map(&map).unwrap();
+    assert!(editor.catalog.entries().is_empty());
+    let lin = directory.path().join("current.lin");
+    std::fs::write(&lin, "[A8BFB945]\nMapFile=J5V05L19_0923.j5\n").unwrap();
+    editor.open_links(lin).unwrap();
     assert_eq!(editor.catalog.build(), Build::Ctp0923);
     assert!(
         editor
@@ -150,38 +158,33 @@ fn opening_a_0923_map_without_a_0738_reference_shows_available_entries() {
 }
 
 #[test]
-fn map_filenames_allow_underscores_inside_the_software_id() {
-    for name in ["J5trs_251.j5", "J5TRS251_19.j5", "J5TRS251 0738.j5"] {
-        assert!(matches_software(Path::new(name), "J5TRS251", false));
-    }
-    for name in ["J5trs_2510.j5", "J5trs_252.j5", "prefix_J5trs_251.j5"] {
-        assert!(!matches_software(Path::new(name), "J5TRS251", false));
-    }
-    assert!(matches_software(
-        Path::new("j5ls_v46.j5"),
-        "J5LS_V46",
-        false
-    ));
-    assert!(matches_software(
-        Path::new("J5trs_251i.j5"),
-        "J5TRS251",
-        true
-    ));
-    assert!(!matches_software(
-        Path::new("J5trs_251i.j5"),
-        "J5TRS251",
-        false
-    ));
+fn unlinked_map_is_ignored_even_when_its_name_matches_the_software() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("J5V05L19.bin");
+    let map = bin.with_extension("j5");
+    std::fs::write(&bin, crate::ui::tests::SAMPLE).unwrap();
+    std::fs::write(&map, crate::ui::tests::SAMPLE_MAP).unwrap();
+    let ctx = egui::Context::default();
+    let mut editor = Editor::new(&ctx, Some(bin), None);
+    assert!(editor.catalog.entries().is_empty());
+    assert!(editor.perform(FileAction::Load(map), &ctx).is_err());
+    assert!(editor.catalog.entries().is_empty());
 }
 
 #[test]
 #[ignore = "requires the original J5LS V46 BIN and J5 map"]
-fn opens_j5ls_v46_with_its_adjacent_map() {
+fn opens_j5ls_v46_with_its_lin_binding() {
     let package = PathBuf::from(
         std::env::var_os("JANVAR_V46_FIXTURE_DIR").expect("path to the J5LS V46 package"),
     );
     let ctx = egui::Context::default();
-    let mut editor = Editor::new(&ctx, Some(package.join("J5LS_V46.BIN")), None);
+    let temp = tempfile::tempdir().unwrap();
+    let lin = temp.path().join("test.lin");
+    std::fs::write(&lin, "[A1E9960D]\nMapFile=j5ls_v46.j5\n").unwrap();
+    let mut editor = Editor::new(&ctx, None, None);
+    editor.directories.maps = package.clone();
+    editor.open_links(lin).unwrap();
+    editor.open_bin(package.join("J5LS_V46.BIN")).unwrap();
     assert!(editor.error.is_none(), "{:?}", editor.error);
     assert_eq!(editor.catalog_source, "j5ls_v46.j5");
     let image = editor.image.as_ref().unwrap();
@@ -221,4 +224,58 @@ fn opens_j5ls_v46_with_its_adjacent_map() {
             .filter(|sum| sum.kind.updated_on_save())
             .all(|sum| sum.valid())
     );
+}
+
+#[test]
+#[ignore = "requires the original ctps directory with its maps and 0738 link database"]
+fn reads_ls_and_trs_catalogs_selected_by_lin() {
+    use janvar_editor::ctm::Kind;
+
+    let root = PathBuf::from(std::env::var_os("JANVAR_CTP_DIR").expect("path to ctps"));
+    let maps = root.join("maps");
+    let scratch = tempfile::tempdir().unwrap();
+    let cases = [
+        ("j5ls_l43.bir", "F6FC750C", "j5ls_l43.j5", 278, 8524),
+        ("j5ls_l43.bir", "F6FC750C", "j5ls_l43i.j5", 280, 8526),
+        ("j5ls_v43.bin", "A9281EF8", "j5ls_v43.j5", 295, 10265),
+        ("j5ls_v43.bin", "A9281EF8", "j5ls_v43i.j5", 295, 10265),
+        ("J5LS_V46.BIN", "A1E9960D", "j5ls_v46.j5", 315, 12018),
+        ("J5TRS237.bin", "F428A51F", "J5TRS237.j5", 358, 12812),
+        ("J5trs_243.bin", "EC5AFF45", "J5trs_243.j5", 386, 13345),
+        ("J5trs_243.bin", "EC5AFF45", "J5trs_243i.J5", 389, 12331),
+    ];
+    for (bin, signature, name, entries, cells) in cases {
+        let lin = if name == "j5ls_l43.j5" {
+            root.join("ctp321-0738-full/ctp.lin")
+        } else {
+            let lin = scratch.path().join("test.lin");
+            std::fs::write(&lin, format!("[{signature}]\nMapFile={name}\n")).unwrap();
+            lin
+        };
+        let mut editor = Editor::new(&egui::Context::default(), None, None);
+        editor.directories.maps = maps.clone();
+        editor.open_links(lin).unwrap();
+        editor.open_bin(maps.join(bin)).unwrap();
+        assert_eq!(editor.catalog_source, name);
+        assert_eq!(editor.catalog.entries().len(), entries);
+        let image = editor.image.as_ref().unwrap();
+        let mut total = 0;
+        for entry in editor.catalog.entries() {
+            assert!(entry.title.is_some(), "{name} at {}", entry.offset);
+            if entry.kind == Kind::Bitfield {
+                continue;
+            }
+            for (axis, &count) in entry.shape.iter().enumerate() {
+                let coordinates = entry.axis_values(image, axis).unwrap();
+                assert_eq!(coordinates.len(), count);
+                assert!(coordinates.iter().all(|v| v.is_finite()));
+            }
+            let calibration = entry.numeric(image).unwrap();
+            for index in 0..calibration.count() {
+                assert!(calibration.value(image, index).unwrap().is_finite());
+            }
+            total += calibration.count();
+        }
+        assert_eq!(total, cells, "{name}");
+    }
 }

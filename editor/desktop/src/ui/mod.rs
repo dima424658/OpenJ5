@@ -55,7 +55,7 @@ impl View {
 
 enum FileAction {
     OpenBin,
-    PickMap,
+    PickLinks,
     EditLinks,
     EditDirectories,
     Load(PathBuf),
@@ -442,9 +442,9 @@ impl Editor {
     }
 
     fn map_picker_prompt(&mut self, ui: &mut egui::Ui) {
-        ui.label("Откройте карту J5 для этого BIN.");
-        if ui.add(theme::primary("Выбрать карту…")).clicked() {
-            self.request(FileAction::PickMap);
+        ui.label("Откройте LIN с привязкой карты к этой прошивке.");
+        if ui.add(theme::primary("Выбрать LIN…")).clicked() {
+            self.request(FileAction::PickLinks);
         }
     }
 

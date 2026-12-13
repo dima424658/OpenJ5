@@ -5,6 +5,8 @@ use std::fmt;
 
 use thiserror::Error;
 
+mod axis;
+
 const FILE_HEADER: usize = 0x16;
 const LEGACY_RECORD_HEADER: usize = 0x45;
 const CTM1_LENGTHS: [usize; 6] = [0, 0x1A8, 0x2DC, 0x5F, 0x1270, 0x279];
@@ -65,7 +67,7 @@ pub enum MapError {
 }
 
 /// One named bit in a CTM bitfield group.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flag {
     pub address: u16,
     pub bit: u8,
@@ -73,7 +75,7 @@ pub struct Flag {
     pub section: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub path: Vec<String>,
     pub title: Option<String>,
@@ -85,14 +87,28 @@ pub struct Entry {
     pub tags: Vec<String>,
     pub flags: Vec<Flag>,
     pub offset: usize,
-    encoding: Option<Encoding>,
+    layout: Option<ValueLayout>,
+    conversion: Option<ValueConversion>,
+    build: Build,
     axes: Vec<Option<[f64; 2]>>,
     axis_labels: Vec<String>,
 }
 
 impl Entry {
     pub fn numeric(&self, image: &Image) -> Result<MapCalibration, MappedError> {
-        MapCalibration::resolve(image, self.address, &self.shape, self.encoding)
+        let encoding = self
+            .layout
+            .zip(self.conversion)
+            .map(|(layout, conversion)| Encoding {
+                storage: layout.storage,
+                mask: layout.mask,
+                column_major: layout.column_major,
+                scale: conversion.scale,
+                offset: conversion.offset,
+                reciprocal: conversion.reciprocal,
+                zero: conversion.zero,
+            });
+        MapCalibration::resolve(image, self.address, &self.shape, encoding)
     }
 
     pub fn axis_label(&self, axis: usize) -> Option<&str> {
@@ -103,26 +119,25 @@ impl Entry {
     }
 
     pub fn axis_value(&self, image: &Image, axis: usize, index: usize) -> Option<f64> {
-        let count = *self.shape.get(axis)?;
-        if index >= count {
+        if index >= *self.shape.get(axis)? {
             return None;
         }
-        let tag = self.tags.get(axis).map_or("", String::as_str);
-        if let Some(scale) = tag
-            .strip_prefix("!002-613C-")
-            .and_then(|value| value.parse::<f64>().ok())
-        {
-            return image.rpm(index).map(|rpm| f64::from(rpm) * scale / 30.0);
+        self.axis_values(image, axis)?.get(index).copied()
+    }
+
+    pub fn axis_values(&self, image: &Image, axis: usize) -> Option<Vec<f64>> {
+        let count = *self.shape.get(axis)?;
+        let tag = self.tags.get(axis)?;
+        if !tag.is_empty() {
+            return axis::special(image.bytes(), self.build, tag, count);
         }
-        if tag == "!004-6064-6066" {
-            return image.load_axis(index).map(f64::from);
-        }
-        if tag.is_empty()
-            && let Some(Some([start, end])) = self.axes.get(axis)
-        {
-            return Some(start + (end - start) * index as f64 / (count - 1).max(1) as f64);
-        }
-        None
+        let [start, end] = self.axes.get(axis).copied().flatten()?;
+        let intervals = count.saturating_sub(1).max(1) as f64;
+        Some(
+            (0..count)
+                .map(|i| start + (end - start) * i as f64 / intervals)
+                .collect(),
+        )
     }
 
     pub fn calibration_kind(&self) -> Option<CalibrationKind> {
@@ -140,6 +155,7 @@ impl Entry {
     }
 }
 
+#[derive(Clone)]
 pub struct Catalog {
     entries: Vec<Entry>,
     build: Build,
@@ -164,6 +180,12 @@ impl Catalog {
     /// Choose the reference for the firmware profile before calling this method.
     /// Addresses and other fields already present in the map are preserved.
     pub fn with_reference(mut self, reference: &Self) -> Result<Self, MapError> {
+        self.fill_from_reference(reference)?;
+        Ok(self)
+    }
+
+    /// Validates the reference before filling any fields.
+    pub fn fill_from_reference(&mut self, reference: &Self) -> Result<(), MapError> {
         if reference.build != Build::Ctp0738 {
             return Err(MapError::InvalidReference);
         }
@@ -196,7 +218,7 @@ impl Catalog {
                     entry.title.clone_from(&original.title);
                     entry.path.clone_from(&original.path);
                     entry.address = entry.address.or(original.address);
-                    entry.encoding = original.encoding;
+                    entry.conversion = entry.conversion.or(original.conversion);
                     if entry.axes.is_empty() {
                         entry.axes.clone_from(&original.axes);
                     }
@@ -213,7 +235,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Identifies the file format, which does not establish which app last wrote it.
@@ -299,10 +321,12 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                 tags: vec![],
                 flags: vec![],
                 offset,
+                build,
                 axes: Vec::new(),
                 axis_labels: Vec::new(),
-                encoding: legacy
-                    .then(|| numeric_encoding(kind, body, shift))
+                layout: value_layout(kind, body, build, shift),
+                conversion: legacy
+                    .then(|| value_conversion(kind, body, shift))
                     .flatten(),
             };
             let name_field =
@@ -329,14 +353,15 @@ fn parse(data: &[u8]) -> Result<Catalog, MapError> {
                     entry.tags = vec![tag(0x8D)?];
                 }
                 Kind::Table if legacy => {
-                    entry.shape = vec![count(0x273), count(0x277)];
-                    entry.axes = vec![limits(0x279), limits(0x28A)];
+                    entry.shape = vec![count(0x273), usize::from(body[0x277 - shift])];
+                    entry.axes = vec![limits(0x278), limits(0x29A)];
                     entry.axis_labels = vec![axis(0x10)?, axis(0x52)?];
                     entry.units = name_field(0x31, 0x52)?;
                     entry.tags = vec![tag(0x73)?, tag(0x173)?];
                 }
                 Kind::Table => {
                     entry.shape = vec![usize::from(body[0x1E]), usize::from(body[0x20])];
+                    entry.axes = vec![limits(0x25), limits(0x45)];
                     entry.axis_labels = [0x60, 0xA0]
                         .into_iter()
                         .map(|start| axis_label(&body[start..start + 0x20]).ok_or_else(error))
@@ -459,79 +484,76 @@ fn axis_limits(body: &[u8], offset: usize) -> Option<[f64; 2]> {
     (start.is_finite() && end.is_finite() && start < end).then_some([start, end])
 }
 
-fn numeric_encoding(kind: Kind, body: &[u8], shift: usize) -> Option<Encoding> {
-    let (representation, mode, divisor, multiplier, zero) = match kind {
-        Kind::Scalar => (body[0x31 - shift], body[0x32 - shift], 0x33, 0x4B, 0x53),
-        Kind::Curve => (
-            u8::from(body[0x17B - shift] == 1),
-            body[0x17B - shift],
-            0x17C,
-            0x194,
-            0x19C,
-        ),
-        Kind::Table => (
-            u8::from(body[0x2AE - shift] == 1),
-            body[0x2AE - shift],
-            0x2B0,
-            0x2C8,
-            0x2D0,
+#[derive(Clone, Copy, Debug)]
+struct ValueLayout {
+    storage: Storage,
+    mask: u16,
+    column_major: bool,
+}
+
+fn value_layout(kind: Kind, body: &[u8], build: Build, shift: usize) -> Option<ValueLayout> {
+    let (representation, mask, column_major) = match (build, kind) {
+        (Build::Ctp0923, Kind::Scalar) => (0x1E, 0, false),
+        (Build::Ctp0923, Kind::Curve) => (0x20, word(body, 0x4A), false),
+        (Build::Ctp0923, Kind::Table) => (0x21, word(body, 0x5D), body[0x24] != 0),
+        (_, Kind::Scalar) => (0x31 - shift, 0, false),
+        (_, Kind::Curve) => (0x178 - shift, word(body, 0x154 - shift), false),
+        (_, Kind::Table) => (
+            0x2AB - shift,
+            word(body, 0x275 - shift),
+            body[0x2AF - shift] != 0,
         ),
         _ => return None,
     };
-    let scaled_byte_table = kind == Kind::Table
-        && mode == 0
-        && body[0x2AF - shift] == 1
-        && word(body, 0x275 - shift) == 0xFFFF;
-    if kind == Kind::Table && mode == 0 && !scaled_byte_table {
-        let mask = u8::try_from(word(body, 0x275 - shift)).ok()?;
-        if mask == 0 {
-            return None;
-        }
-        let bits = mask >> mask.trailing_zeros();
-        if bits & bits.wrapping_add(1) != 0 {
-            return None;
-        }
-        return Some(Encoding {
-            storage: Storage::Bits(mask),
-            scale: 1.0,
-            zero: 0.0,
-            physical: true,
-        });
-    }
-    let storage = match representation {
+    let storage = match body[representation] {
         0 => Storage::U8,
         1 => Storage::I8,
-        2 if kind == Kind::Scalar => Storage::U16Le,
+        2 => Storage::U16Le,
+        3 => Storage::I16Le,
+        4 => Storage::U16Be,
+        5 => Storage::I16Be,
+        6 => Storage::SplitU16,
         _ => return None,
     };
-    let floating = |i| {
-        f64::from_le_bytes(
-            body[i - shift..i + 8 - shift]
-                .try_into()
-                .expect("CTM coefficient"),
-        )
+    Some(ValueLayout {
+        storage,
+        mask: mask as u16,
+        column_major,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ValueConversion {
+    scale: f64,
+    offset: f64,
+    reciprocal: f64,
+    zero: f64,
+}
+
+fn value_conversion(kind: Kind, body: &[u8], shift: usize) -> Option<ValueConversion> {
+    let coefficients = match kind {
+        Kind::Scalar => 0x33,
+        Kind::Curve => 0x17C,
+        Kind::Table => 0x2B0,
+        _ => return None,
     };
-    let scale = floating(multiplier) / floating(divisor);
-    let zero = floating(zero);
-    let physical = (scaled_byte_table
-        || matches!((kind, mode), (_, 0xFF) | (Kind::Curve | Kind::Table, 1)))
-        && scale.is_finite()
-        && scale != 0.0
-        && zero.is_finite();
-    Some(if physical {
-        Encoding {
-            storage,
-            scale,
-            zero,
-            physical,
-        }
-    } else {
-        Encoding {
-            storage,
-            scale: 1.0,
-            zero: 0.0,
-            physical,
-        }
+    let coefficient = |index: usize| {
+        let start = coefficients - shift + 8 * index;
+        f64::from_le_bytes(body[start..start + 8].try_into().expect("CTM coefficient"))
+    };
+    let scale = coefficient(3) / coefficient(0);
+    let offset = coefficient(1);
+    let reciprocal = coefficient(2);
+    let zero = coefficient(4);
+    (scale != 0.0
+        && [scale, offset, reciprocal, zero]
+            .iter()
+            .all(|n| n.is_finite()))
+    .then_some(ValueConversion {
+        scale,
+        offset,
+        reciprocal,
+        zero,
     })
 }
 
@@ -581,9 +603,6 @@ fn word(bytes: &[u8], offset: usize) -> usize {
 fn field(bytes: &[u8]) -> Option<String> {
     let length = usize::from(bytes[0]);
     let data = bytes.get(1..=length)?;
-    if bytes[length + 1..].iter().any(|&byte| byte != 0) {
-        return None;
-    }
     let (value, _, _) = WINDOWS_1251.decode(data);
     Some(value.into_owned())
 }

@@ -333,10 +333,6 @@ fn append_edits(edits: &mut Vec<ByteEdit>, bytes: &[u8], start: usize, payload: 
     }));
 }
 
-fn quantize_raw(value: f64, scale: f64, zero: f64, (min, max): (f64, f64)) -> f64 {
-    (value / scale + zero).round().clamp(min, max)
-}
-
 pub fn open(path: &Path) -> Result<Image, FirmwareError> {
     Image::new(fs::read(path)?)
 }

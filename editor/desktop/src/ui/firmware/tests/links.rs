@@ -57,7 +57,6 @@ fn failed_automatic_map_can_be_replaced_and_remembered() {
     dialog.map = nested.join("listed.j7").to_string_lossy().into_owned();
     dialog.mode = Mode::Pick {
         signature: 0xa8bf_b945,
-        remember: true,
     };
     dialog.open_selected(&mut editor).unwrap();
 

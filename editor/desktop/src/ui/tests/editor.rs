@@ -10,6 +10,15 @@ pub(super) const SAMPLE: &[u8] = include_bytes!("../../../../../bins/J5v05l19.bi
 pub(super) const SAMPLE_MAP_NAME: &str = "J5V05L19_738.j5";
 pub(super) const SAMPLE_MAP: &[u8] = include_bytes!("../../../../../bins/J5V05L19_738.j5");
 
+pub(super) fn write_sample_map(directory: &std::path::Path) {
+    std::fs::write(directory.join(SAMPLE_MAP_NAME), SAMPLE_MAP).unwrap();
+    std::fs::write(
+        directory.join("Ctp.lin"),
+        format!("[A8BFB945]\nMapFile={SAMPLE_MAP_NAME}\n"),
+    )
+    .unwrap();
+}
+
 pub(super) fn sample_catalog() -> Catalog {
     Catalog::parse(SAMPLE_MAP).unwrap()
 }
@@ -332,7 +341,7 @@ fn footer_shows_file_details_and_opens_checksums_on_click() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("opened.bin");
     std::fs::write(&path, SAMPLE).unwrap();
-    std::fs::write(directory.path().join(SAMPLE_MAP_NAME), SAMPLE_MAP).unwrap();
+    write_sample_map(directory.path());
     let ctx = egui::Context::default();
     let mut editor = Editor::new(&ctx, Some(path), None);
     let text_position = |output: &egui::FullOutput, label: &str| {
@@ -492,7 +501,7 @@ fn bin_with_new_software_id_reports_checksum_mismatch_and_offers_map_picker() {
     let output = frame(&mut editor, &ctx, Vec::new());
     for label in [
         "Дополнительная сумма калибровок не сходится",
-        "Выбрать карту…",
+        "Выбрать LIN…",
     ] {
         assert!(
             output.shapes.iter().any(|shape| matches!(

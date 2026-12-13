@@ -94,6 +94,16 @@ fn reads_0923_axes_and_units_without_a_reference_map() {
 }
 
 #[test]
+fn rejected_0923_special_axis_keeps_its_coordinates_unavailable() {
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    let map = Catalog::parse(L19_MAPS[2].0).unwrap();
+    let entry = &map.entries()[map.find([0xE2, 0x26, 0xDB, 0x35]).unwrap()];
+    assert_eq!(entry.axes, [Some([5.6, 17.6])]);
+    assert_eq!(entry.tags, ["!040-60BC-60BD-0.093"]);
+    assert!(entry.axis_values(&image, 0).is_none());
+}
+
+#[test]
 fn leaves_unmatched_0923_fields_unresolved() {
     let map = matched(L19_MAPS[2].0, L19_MAPS).unwrap();
     let entry = map
@@ -469,7 +479,15 @@ fn standard_ignition_axes_follow_the_map_variant() {
             let entry = &map.entries()[map.find(IGNITION).unwrap()];
             let rpm_scale = if index % 2 == 0 { 1.0 } else { 4.0 / 3.0 };
             for column in 0..entry.shape[0] {
-                let expected = f64::from(image.rpm(column).unwrap()) * rpm_scale;
+                // ResolveSpecial in the two DLLs differs on repeated quantizer bytes.
+                let rpm = match (map.build(), column) {
+                    (Build::Ctp0738, 13) => 5340,
+                    (Build::Ctp0738, 14) => 6300,
+                    (Build::Ctp0738, 15) => 7470,
+                    (Build::Ctp0923, 15) => 7650,
+                    _ => image.rpm(column).unwrap(),
+                };
+                let expected = f64::from(rpm) * rpm_scale;
                 assert!((entry.axis_value(&image, 0, column).unwrap() - expected).abs() < 1e-8);
             }
             for row in 0..entry.shape[1] {
@@ -574,4 +592,138 @@ fn ctm1_reads_the_direct_address_and_shifted_scalar_fields() {
     assert_eq!(fan.address, Some(0x60C8));
     assert_eq!(fan.units, entry.units);
     assert_eq!(fan.numeric(&image).unwrap().value(&image, 0), Some(101.0));
+}
+
+#[test]
+fn values_use_storage_type_and_all_five_conversion_coefficients() {
+    let stock = include_bytes!("../../../bins/J5v05l19.bin");
+    let mut image = Image::new(stock.to_vec()).unwrap();
+    let map = Catalog::parse(L19_MAPS[0].0).unwrap();
+    let calibration = |id| {
+        map.entries()[map.find(id).unwrap()]
+            .numeric(&image)
+            .unwrap()
+    };
+    let period = calibration([0x42, 0x02, 0x7B, 0x94]);
+    let temperature = calibration([0x00, 0x58, 0x84, 0x90]);
+    let phase = calibration([0x9D, 0xE4, 0x34, 0x74]);
+    let injector = calibration([0x89, 0xC3, 0x3F, 0xCB]);
+    assert_eq!(period.value(&image, 0), Some(30.0));
+    assert_eq!(temperature.value(&image, 0), Some(-17.0));
+    assert_eq!(phase.value(&image, 0), Some(-270.0));
+    assert_eq!(injector.value(&image, 0), Some(355.55555556 / 215.0));
+    injector.set(&mut image, 0, 355.55555556 / 100.0).unwrap();
+    assert_eq!(image.bytes()[0x6057], 100);
+    assert_eq!(injector.saved_value(&image, 0), Some(355.55555556 / 215.0));
+}
+
+#[test]
+fn split_dmr_words_and_transposed_cells_edit_their_own_bytes() {
+    let stock = include_bytes!("../../../bins/J5v05l19.bin");
+    let mut image = Image::new(stock.to_vec()).unwrap();
+    let mut bytes = L19_MAPS[0].0.to_vec();
+    let map = Catalog::parse(&bytes).unwrap();
+    let table = &map.entries()[map.find(IGNITION).unwrap()];
+    bytes[table.offset + LEGACY_RECORD_HEADER + 0x2AF] = 1;
+    let map = Catalog::parse(&bytes).unwrap();
+    let table = map.entries()[map.find(IGNITION).unwrap()]
+        .numeric(&image)
+        .unwrap();
+    assert_eq!(table.byte_address(1), Some(0x6AC8 + 16));
+    assert_eq!(table.byte_address(16), Some(0x6AC8 + 1));
+    table.set(&mut image, 1, -3.0).unwrap();
+    assert_eq!(image.bytes()[0x6AC8 + 16], 0xFA);
+    assert!(image.undo());
+
+    let dmr = map.entries()[map.find([0x9D, 0x2B, 0xE2, 0x29]).unwrap()]
+        .numeric(&image)
+        .unwrap();
+    assert_eq!(dmr.value(&image, 0), Some(-34.5));
+    assert_eq!(dmr.cell_bytes(&image, 0).unwrap().as_ref(), &[0x8F, 0x02]);
+    dmr.set(&mut image, 0, 100.0).unwrap();
+    assert_eq!((image.bytes()[0x99B9], image.bytes()[0x9AB9]), (0xD0, 0x07));
+    assert_eq!(dmr.value(&image, 0), Some(100.0));
+    assert!(image.undo());
+    assert_eq!(image.bytes(), stock);
+}
+
+#[test]
+fn special_axes_match_the_resolver_on_l19() {
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    for &(bytes, _) in L19_MAPS {
+        let map = Catalog::parse(bytes).unwrap();
+        for (tag, start, second, last) in [
+            ("!003-6064-6066", 40.0, 56.0, 536.0),
+            ("!005-5F84", 0.0, 8.0, 248.0),
+            ("!006-7208", 0.0, 2.0, 100.0),
+        ] {
+            let (entry, axis) = map
+                .entries()
+                .iter()
+                .find_map(|e| e.tags.iter().position(|t| t == tag).map(|axis| (e, axis)))
+                .unwrap();
+            let values = entry.axis_values(&image, axis).unwrap();
+            assert_eq!(values.len(), entry.shape[axis]);
+            assert_eq!(
+                [values[0], values[1], *values.last().unwrap()],
+                [start, second, last]
+            );
+        }
+    }
+}
+
+#[test]
+fn table_axes_use_independent_ranges_and_preserve_row_count() {
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    for &(source, build) in [L19_MAPS[0], L19_MAPS[2]].iter() {
+        let map = Catalog::parse(source).unwrap();
+        let entry = &map.entries()[map.find(IGNITION).unwrap()];
+        let (header, x_min, y_min, tag) = if build == Build::Ctp0738 {
+            (0x45, 0x278, 0x29a, 0x73)
+        } else {
+            (0x4c, 0x25, 0x45, 0xc0)
+        };
+        let mut bytes = source.to_vec();
+        let body = &mut bytes[entry.offset + header..];
+        body[tag..tag + 512].fill(0);
+        for (offset, start, end) in [(x_min, 0.1_f64, 15.1_f64), (y_min, 1.5, 31.5)] {
+            body[offset..offset + 8].copy_from_slice(&start.to_le_bytes());
+            body[offset + 8..offset + 16].copy_from_slice(&end.to_le_bytes());
+        }
+        let map = Catalog::parse(&bytes).unwrap();
+        let entry = &map.entries()[map.find(IGNITION).unwrap()];
+        assert_eq!(entry.shape, [16, 16]);
+        assert_eq!(entry.axis_value(&image, 0, 1), Some(1.1));
+        assert_eq!(entry.axis_value(&image, 1, 1), Some(3.5));
+    }
+}
+
+#[test]
+fn ctm4_uses_its_own_storage_mask_and_table_order_with_reference_coefficients() {
+    let source = L19_MAPS[2].0;
+    let original = Catalog::parse(source).unwrap();
+    let entry = &original.entries()[original.find(IGNITION).unwrap()];
+    let start = entry.offset + 0x4C;
+    let mut bytes = source.to_vec();
+    bytes[start + 0x21] = 0; // unsigned byte
+    bytes[start + 0x24] = 1; // column major
+    bytes[start + 0x5D..start + 0x5F].copy_from_slice(&0xF0_u16.to_le_bytes());
+    let map = matched(&bytes, L19_MAPS).unwrap();
+    let entry = &map.entries()[map.find(IGNITION).unwrap()];
+    let image = Image::new(include_bytes!("../../../bins/J5v05l19.bin").to_vec()).unwrap();
+    let calibration = entry.numeric(&image).unwrap();
+    let address = entry.address.unwrap() as usize + entry.shape[1];
+    assert_eq!(calibration.byte_address(1), Some(address));
+    assert_eq!(
+        calibration.value(&image, 1),
+        Some(f64::from(image.bytes()[address] >> 4) * 0.5)
+    );
+
+    bytes[start + 0x21] = 0xFE;
+    let map = matched(&bytes, L19_MAPS).unwrap();
+    let entry = &map.entries()[map.find(IGNITION).unwrap()];
+    assert!(matches!(
+        entry.numeric(&image),
+        Err(MappedError::UnsupportedEncoding)
+    ));
 }

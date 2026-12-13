@@ -126,7 +126,7 @@ pub(in crate::ui) struct Dialog {
 }
 
 enum Mode {
-    Pick { signature: u32, remember: bool },
+    Pick { signature: u32 },
     Edit,
 }
 
@@ -142,10 +142,7 @@ impl Dialog {
         });
         Self {
             database,
-            mode: Mode::Pick {
-                signature,
-                remember: false,
-            },
+            mode: Mode::Pick { signature },
             filter: String::new(),
             map: String::new(),
             signature: format!("{signature:08X}"),
@@ -166,7 +163,7 @@ impl Dialog {
         })
     }
 
-    fn change_database(&mut self, editor: &mut Editor, ui: &mut egui::Ui) {
+    fn change_database(&mut self, editor: &mut Editor, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
             ui.label(self.database.path.display().to_string());
             if ui.button("Выбрать LIN…").clicked()
@@ -180,12 +177,23 @@ impl Dialog {
                         self.database = database;
                         self.map.clear();
                         self.error = None;
-                        editor.links_path = Some(path);
+                        if matches!(self.mode, Mode::Pick { .. }) {
+                            match editor.apply_links(&path, &self.database.links) {
+                                Ok(true) => {
+                                    editor.links_path = Some(path);
+                                    return true;
+                                }
+                                Ok(false) => {}
+                                Err(error) => self.error = Some(error),
+                            }
+                        }
                     }
                     Err(error) => self.error = Some(error),
                 }
             }
-        });
+            false
+        })
+        .inner
     }
 
     fn maps(&mut self, ui: &mut egui::Ui, edit: bool) {
@@ -228,21 +236,22 @@ impl Dialog {
     }
 
     fn open_selected(&mut self, editor: &mut Editor) -> Result<(), String> {
-        let Mode::Pick {
-            signature,
-            remember,
-        } = self.mode
-        else {
+        let Mode::Pick { signature } = self.mode else {
             unreachable!()
         };
         let path =
             super::files::resolve_map(&editor.directories.maps, &self.database.path, &self.map)?;
-        editor.load_map(&path, true)?;
-        if remember {
-            let name = map_name(&editor.directories.maps, &path);
-            self.database.set(signature, &name)?;
-            editor.links_path = Some(self.database.path.clone());
-        }
+        let name = map_name(&editor.directories.maps, &path);
+        let mut links = self.database.links.clone();
+        links
+            .set(signature, &name)
+            .map_err(|error| error.to_string())?;
+        let (path, catalog) = editor
+            .read_linked_map(&self.database.path, &links)?
+            .ok_or("Привязка LIN не соответствует сигнатуре текущего BIN.")?;
+        self.database.save(links)?;
+        editor.links_path = Some(self.database.path.clone());
+        editor.show_linked_map(&path, catalog);
         Ok(())
     }
 
@@ -291,7 +300,9 @@ pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
         } else {
             "Выбор карты для BIN"
         });
-        dialog.change_database(editor, ui);
+        if dialog.change_database(editor, ui) {
+            return true;
+        }
         if !edit {
             ui.label(format!("{} · {}", editor.file_name(), dialog.signature));
         }
@@ -318,11 +329,6 @@ pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
                         .err();
                 }
             });
-        } else if let Mode::Pick { remember, .. } = &mut dialog.mode {
-            ui.checkbox(
-                remember,
-                "Всегда открывать BIN с этой сигнатурой с выбранной картой",
-            );
         }
         if let Some(error) = &dialog.error {
             ui.colored_label(style::DANGER, error);
@@ -344,7 +350,7 @@ pub(in crate::ui) fn show(editor: &mut Editor, ctx: &egui::Context) {
             } else if ui
                 .add_enabled(
                     !dialog.map.trim().is_empty(),
-                    theme::primary("Открыть карту"),
+                    theme::primary("Сохранить привязку и открыть"),
                 )
                 .clicked()
             {
